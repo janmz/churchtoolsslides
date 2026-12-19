@@ -1,0 +1,38 @@
+# Regeln: Welche Folien entstehen aus welchem Ablaufpunkt?
+#
+# Jede Regel hat drei Angaben in geraden Anführungszeichen:
+#   "Ablaufposition/Name"  "Folientemplate"  "Inhaltsbeschreibung"
+#
+# Ablaufposition/Name
+#   VOR / NACH   vor dem ersten bzw. nach dem letzten Ablaufpunkt
+#   3            der dritte Ablaufpunkt (Überschriften zählen nicht)
+#   Lesung       Titel enthält das Wort "Lesung" (* = beliebige Zeichen,
+#                z. B. "*lied" für Eingangslied, Schlusslied ...)
+#   Lied         zusätzlich: verknüpfte Lieder und Titel mit "GB 123"
+#   Je Ablaufpunkt gilt der erste passende Name in dieser Datei. Mehrere
+#   Zeilen mit demselben Namen gelten alle, in dieser Reihenfolge.
+#
+# Folientemplate
+#   Name des Folienlayouts in der PowerPoint-Vorlage. Alle Namen zeigt
+#   "churchtools-slides layouts". Leer ("") = Standard des Inhalts.
+#
+# Inhaltsbeschreibung (mehrere mit Komma trennen)
+#   Tagesvers      Wochenspruch ins 1. Textfeld
+#   Lieder         alle Gesangbuchnummern ins 2. Textfeld
+#   Lied           Liedfolie bzw. eigene Liedfolien (.pptx), wenn ohne GB-Nummer
+#   Lesung         "Lesung:" und Bibelstelle
+#   Predigt        Folie zur Predigt, ohne Text
+#   NächsterGoDi   Wochentag, Uhrzeit und Predigt des nächsten Gottesdienstes
+#   Statisch-XYZ   Folie mit dem Folientemplate XYZ, ohne Text
+
+"VOR"      "Begrüßung"                         "Tagesvers, Lieder"
+
+"Lied"     "Lied Gesangbuch"                   "Lied"
+"*lied"    "Lied Gesangbuch"                   "Lied"
+"Lesung"   "Lesung"                            "Lesung"
+"*lesung"  "Lesung"                            "Lesung"
+
+# Die Vorlage hat kein Layout "Predigt", deshalb eine leere weiße Folie.
+"Predigt"  "Trennfolie weiß"                   "Predigt"
+
+"NACH"     "Nächster Gottesdienst (Freitext)"  "NächsterGoDi"

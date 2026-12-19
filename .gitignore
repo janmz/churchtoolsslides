@@ -1,0 +1,35 @@
+# Secrets and local config
+config.json
+.env
+*.local.json
+
+# Working data of the congregations (templates, rules, songs, presentations)
+/gemeinden/
+
+# PowerPoint template of the congregation (contains names of its authors)
+/assets/*.potx
+
+# Build output
+*.exe
+*.syso
+/resources.rc
+/resources.manifest
+/churchtools-slides
+
+# releaseBuild configuration (local, may hold deployment data)
+update*.config
+
+# IDE / AI instructions, review and audit reports
+.cursor/
+.cursorrules
+AGENTS.md
+CLAUDE.md
+.claude/
+securityreport.md
+codereview.md
+*.code-workspace
+
+# OS / Office lock files
+.DS_Store
+Thumbs.db
+~$*

@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+# Read-only: no job needs write access.
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Minimum Go version from go.mod (staticcheck needs >= 1.26).
+          - { os: ubuntu-latest, go: "1.25", skip_staticcheck: "1" }
+          # Current Go release including staticcheck and govulncheck.
+          - { os: ubuntu-latest, go: "1.27", skip_staticcheck: "0" }
+          # The users work on Windows.
+          - { os: windows-latest, go: "1.27", skip_staticcheck: "1" }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: churchtools-slides
+          persist-credentials: false
+
+      # Shared library next to the project (go.mod: replace => ../utilities).
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: janmz/churchtools-utilities
+          ref: 53993c85e0458d7983efbbf5607aae7b94ac7187 # v1.1.1
+          path: utilities
+          persist-credentials: false
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: ${{ matrix.go }}
+          cache-dependency-path: churchtools-slides/go.sum
+
+      - name: Run checks
+        shell: bash
+        env:
+          SKIP_STATICCHECK: ${{ matrix.skip_staticcheck }}
+        run: bash churchtools-slides/scripts/ci.sh
