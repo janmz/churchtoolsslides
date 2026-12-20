@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gottesdienstfolien</title>
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+<script src="rules.js" defer></script>
+</head>
+<body>
+<header>
+  <h1>Gottesdienstfolien</h1>
+  <label id="campusBox" hidden>Gemeinde <select id="campus"></select></label>
+</header>
+<main>
+  <p id="message" class="message" role="status" hidden></p>
+  <noscript>Diese Oberfläche braucht JavaScript.</noscript>
+
+  <section id="loginCard" hidden>
+    <h2>Anmeldung an ChurchTools</h2>
+    <form id="loginForm">
+      <label>ChurchTools-Instanz (Name oder Adresse)<input name="instance" required autocomplete="url"></label>
+      <label>Zentralinstanz (nur wenn die Anmeldung dort erfolgt)<input name="mainUrl"></label>
+      <fieldset>
+        <legend>Anmelden mit</legend>
+        <label class="choice"><input type="radio" name="method" value="token" checked> Login-Token</label>
+        <label class="choice"><input type="radio" name="method" value="password"> Benutzername und Passwort</label>
+      </fieldset>
+      <div id="tokenFields">
+        <label>Login-Token<input name="token" type="password" autocomplete="off"></label>
+        <p class="hint">In ChurchTools unter Profil, Sicherheit, Login-Token.</p>
+      </div>
+      <div id="passwordFields" hidden>
+        <label>Benutzername oder E-Mail<input name="username" autocomplete="username"></label>
+        <label>Passwort<input name="password" type="password" autocomplete="current-password"></label>
+      </div>
+      <p class="hint">Die Zugangsdaten werden verschlüsselt auf diesem PC gespeichert.</p>
+      <div class="buttons"><button class="primary">Anmelden</button><button type="button" id="loginCancel" hidden>Abbrechen</button></div>
+    </form>
+  </section>
+
+  <section id="setupCard" hidden>
+    <h2>Gemeinde einrichten</h2>
+    <p>Diese Gemeinde wird zum ersten Mal verwendet. Die Angaben gelten für alle, die mit demselben Arbeitsverzeichnis arbeiten.</p>
+    <form id="setupForm">
+      <label>Berechtigte ChurchTools-Gruppe (leer = keine Prüfung)<input name="group"></label>
+      <div class="field">
+        <span class="label">PowerPoint-Vorlage</span>
+        <output id="setupTemplate" class="path"></output>
+        <button type="button" id="setupChoose">Auswählen …</button>
+      </div>
+      <div class="buttons"><button class="primary">Einrichten</button></div>
+    </form>
+  </section>
+
+  <section id="jobCard" hidden>
+    <h2>Foliensatz erstellen</h2>
+    <p id="servicesError" class="message error" hidden></p>
+    <div class="row">
+      <label class="grow">Gottesdienst<select id="service"></select></label>
+      <label>Termine ab<input id="from" type="date"></label>
+    </div>
+    <p id="noServices" class="hint" hidden></p>
+    <div class="buttons">
+      <button id="create" class="primary">Foliensatz erstellen</button>
+      <button id="preview">Vorschau</button>
+    </div>
+    <div id="result" tabindex="-1" hidden>
+      <div id="saved" class="message success" hidden></div>
+      <div id="warningBox" class="message warning" hidden><strong>Bitte prüfen</strong><ul id="warnings"></ul></div>
+      <label id="dayBox" hidden>Tag im Kirchenjahr (für den Wochenspruch)<select id="day"></select></label>
+      <div id="songBox" hidden>
+        <h3>Lieder ohne Gesangbuchnummer</h3>
+        <ul id="songs" class="list"></ul>
+      </div>
+      <h3>Folien</h3>
+      <ol id="steps"></ol>
+    </div>
+  </section>
+
+  <section id="rulesCard" hidden>
+    <h2>Regeln</h2>
+    <p class="hint">Die Regeln legen fest, welche Folien aus welchem Ablaufpunkt entstehen. Sie gelten für die ganze Gemeinde.</p>
+    <button id="openRules">Regeln bearbeiten</button>
+    <div id="ruleEditor" hidden>
+      <p class="hint">Für jeden Ablaufpunkt gilt die erste passende Ablaufposition von oben. Mehrere Regeln mit derselben Ablaufposition gelten alle, in dieser Reihenfolge. Ein Name passt, wenn er als Wort im Titel vorkommt.</p>
+      <p id="ruleNote" class="message warning" hidden></p>
+      <ol id="rules"></ol>
+      <button id="addRule">Regel hinzufügen</button>
+      <p id="ruleError" class="message error" role="alert" hidden></p>
+      <div class="buttons">
+        <button id="saveRules" class="primary">Regeln speichern</button>
+        <button id="closeRules">Schließen</button>
+      </div>
+      <p id="ruleFile" class="hint"></p>
+    </div>
+  </section>
+
+  <section id="pathCard" hidden>
+    <h2>Speicherorte</h2>
+    <div class="field">
+      <span class="label">PowerPoint-Vorlage (gilt für die ganze Gemeinde)</span>
+      <output id="template" class="path"></output>
+      <p id="templateError" class="message error" hidden></p>
+      <div id="trustBox" class="message warning" hidden>
+        <p>Die Vorlage liegt auf dem Rechner <strong id="trustHost"></strong>. Beim Öffnen erhält er deine Windows-Anmeldung. Stimme nur zu, wenn du ihn kennst.</p>
+        <button id="trust">Diesem Rechner vertrauen</button>
+      </div>
+      <p id="templatePrivate" class="message warning" hidden>Die Vorlage liegt in deinem Benutzerprofil. Andere in der Gemeinde können sie nicht öffnen, sehen aber den Pfad mit deinem Benutzernamen. Besser ist ein gemeinsamer Ordner.</p>
+      <button id="chooseTemplate">Andere Vorlage auswählen …</button>
+    </div>
+    <div class="field">
+      <span class="label">Zielordner für neue Foliensätze (nur für dich)</span>
+      <output id="outputDir" class="path"></output>
+      <p class="hint">Jeder neue Foliensatz wird zusätzlich direkt hier gespeichert. Hier löscht das Programm nichts: Die Foliensätze enthalten Namen, bitte alte selbst löschen.</p>
+      <div class="buttons"><button id="chooseOutput">Ordner auswählen …</button><button id="clearOutput">Keinen Zielordner verwenden</button></div>
+    </div>
+  </section>
+
+  <section id="deckCard" hidden>
+    <h2>Gespeicherte Foliensätze</h2>
+    <p id="deckHint" class="hint"></p>
+    <ul id="decks" class="list"></ul>
+  </section>
+
+  <section id="programCard" hidden>
+    <h2>Programm</h2>
+    <form id="portForm" class="row">
+      <label>Port dieser Oberfläche<input id="port" type="number" min="1024" max="65535" required></label>
+      <button>Port speichern</button>
+    </form>
+    <p class="hint">Ein neuer Port gilt ab dem nächsten Programmstart.</p>
+    <p class="hint">Angemeldet bei <span id="instance"></span>. Arbeitsverzeichnis: <span id="workDir"></span>. Version <span id="version"></span>.</p>
+    <button id="changeLogin">Anmeldung ändern</button>
+  </section>
+</main>
+
+<dialog id="picker" aria-labelledby="pickerTitle">
+  <h2 id="pickerTitle"></h2>
+  <form id="pickerForm" class="row">
+    <label class="grow">Pfad<input id="pickerPath" autocomplete="off" spellcheck="false"></label>
+    <button>Öffnen</button>
+  </form>
+  <p id="pickerError" class="message error" role="alert" hidden></p>
+  <ul id="pickerList"></ul>
+  <div class="buttons">
+    <button id="pickerUse" class="primary">Diesen Ordner verwenden</button>
+    <button id="pickerCancel">Abbrechen</button>
+  </div>
+</dialog>
+</body>
+</html>

@@ -106,19 +106,35 @@ func Parse(data []byte) (*Set, error) {
 	return set, errors.Join(errs...)
 }
 
+// rule is one parsed line.
+type rule struct {
+	position string
+	actions  []Action
+	comment  string // at the end of the line, with "#"
+}
+
+func parseRule(number int, line string) (rule, error) {
+	fields, comment, err := splitFields(line)
+	if err != nil {
+		return rule{}, err
+	}
+	r := rule{position: fields[0], comment: comment}
+	if r.position == "" {
+		return r, errors.New("die Ablaufposition fehlt")
+	}
+	if len(foldWords(r.position)) == 0 {
+		return r, fmt.Errorf("ablaufposition %q enthält keinen Namen", r.position)
+	}
+	r.actions, err = parseContents(fields[2], fields[1], number)
+	return r, err
+}
+
 func (s *Set) addLine(number int, line string) error {
-	fields, err := splitFields(line)
+	r, err := parseRule(number, line)
 	if err != nil {
 		return err
 	}
-	position, template, contents := fields[0], fields[1], fields[2]
-	if position == "" {
-		return errors.New("die Ablaufposition fehlt")
-	}
-	actions, err := parseContents(contents, template, number)
-	if err != nil {
-		return err
-	}
+	position, actions := r.position, r.actions
 	switch strings.ToUpper(position) {
 	case Before:
 		s.before = append(s.before, actions...)
@@ -126,9 +142,6 @@ func (s *Set) addLine(number int, line string) error {
 	case After:
 		s.after = append(s.after, actions...)
 		return nil
-	}
-	if len(foldWords(position)) == 0 {
-		return fmt.Errorf("ablaufposition %q enthält keinen Namen", position)
 	}
 	for _, g := range s.groups {
 		if strings.EqualFold(g.position, position) {
@@ -140,21 +153,20 @@ func (s *Set) addLine(number int, line string) error {
 	return nil
 }
 
-// splitFields splits a line into its three quoted fields. A quote inside a
-// field is written twice.
-func splitFields(line string) ([]string, error) {
-	var fields []string
+// splitFields splits a line into its three quoted fields and the comment
+// behind them. A quote inside a field is written twice.
+func splitFields(line string) (fields []string, comment string, err error) {
 	rest := line
 	for rest = strings.TrimSpace(rest); rest != "" && !strings.HasPrefix(rest, "#"); rest = strings.TrimSpace(rest) {
 		if rest[0] != '"' {
-			return nil, fmt.Errorf("erwartet werden drei Angaben in geraden Anführungszeichen (\"…\" \"…\" \"…\"), gefunden: %s", rest)
+			return nil, "", fmt.Errorf("erwartet werden drei Angaben in geraden Anführungszeichen (\"…\" \"…\" \"…\"), gefunden: %s", rest)
 		}
 		var field strings.Builder
 		i := 1
 		for {
 			end := strings.IndexByte(rest[i:], '"')
 			if end < 0 {
-				return nil, errors.New("schließendes Anführungszeichen fehlt")
+				return nil, "", errors.New("schließendes Anführungszeichen fehlt")
 			}
 			field.WriteString(rest[i : i+end])
 			i += end + 1
@@ -168,9 +180,9 @@ func splitFields(line string) ([]string, error) {
 		rest = rest[i:]
 	}
 	if len(fields) != 3 {
-		return nil, fmt.Errorf("drei Angaben erwartet (Ablaufposition, Folientemplate, Inhalt), gefunden: %d", len(fields))
+		return nil, "", fmt.Errorf("drei Angaben erwartet (Ablaufposition, Folientemplate, Inhalt), gefunden: %d", len(fields))
 	}
-	return fields, nil
+	return fields, rest, nil
 }
 
 func parseContents(list, template string, line int) ([]Action, error) {

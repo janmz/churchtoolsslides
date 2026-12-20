@@ -115,7 +115,7 @@ func (p *planner) warn(format string, args ...any) {
 func (p *planner) apply(source string, actions []rules.Action, item *agenda.Item) error {
 	first := len(p.steps)
 	for _, action := range actions {
-		if item == nil && (action.Content == rules.Song || action.Content == rules.Reading) {
+		if item == nil && action.Content.NeedsItem() {
 			return fmt.Errorf("regeldatei Zeile %d: %q braucht einen Ablaufpunkt und ist bei %s nicht möglich", action.Line, action.Content, source)
 		}
 		step := Step{Source: source, Template: action.Template, Texts: map[int][]pptx.Paragraph{}}

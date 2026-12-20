@@ -268,7 +268,7 @@ func (im *importer) registerMasters() error {
 		el.CreateAttr("id", strconv.FormatInt(next, 10))
 		el.CreateAttr("r:id", rel.ID)
 
-		doc, err := parseXML(p.parts[m.part])
+		doc, err := p.parsePart(m.part)
 		if err != nil {
 			return err
 		}
@@ -304,7 +304,7 @@ func (p *Package) highestMasterID() (int64, error) {
 		}
 	}
 	for _, master := range p.masterParts() {
-		doc, err := parseXML(p.parts[master])
+		doc, err := p.parsePart(master)
 		if err != nil {
 			return 0, err
 		}

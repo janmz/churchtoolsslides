@@ -26,13 +26,16 @@ With [releaseBuild](https://github.com/janmz/releaseBuild) in the project direct
 
 ## Adding a content rule
 
-1. Add the content to `internal/rules/rules.go` (constant and `contentInfo`).
+1. Add the content to `internal/rules/rules.go` (constant and `contentInfo`),
+   description for the menu in `internal/rules/edit.go`.
 2. Implement it in `internal/deck/deck.go`: `fill` (fills a text box of a shared
    slide) or `apply` (slide of its own).
 3. Add a test, update `internal/rules/standard.txt` and the README.
 
 ## Additional tests
 
+- `CT_SLIDES_UI=8791 go test -v ./cmd -run InBrowser -timeout 30m` shows the web
+  interface with a fake ChurchTools (end: Ctrl+C).
 - `CT_SLIDES_LIVE=1 go test ./internal/kirchenjahr` checks the real web site.
 - `CT_SLIDES_OUT=<directory> go test ./internal/deck -run RealTemplate` writes
   presentations with your own template in `assets/` (not in the repository), to look at them in PowerPoint.

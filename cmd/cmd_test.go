@@ -184,7 +184,7 @@ func TestDateAndNextService(t *testing.T) {
 	if err != nil || current.ID != 102 || next == nil || next.ID != 103 {
 		t.Fatalf("current %d, next %v, err %v", current.ID, next, err)
 	}
-	if service := s.nextService(*next); service.Preacher != "Person B" || !service.Confirmed {
+	if service, err := s.nextService(*next); err != nil || service.Preacher != "Person B" || !service.Confirmed {
 		t.Errorf("service = %+v", service)
 	}
 }

@@ -25,13 +25,16 @@ Mit [releaseBuild](https://github.com/janmz/releaseBuild) im Projektordner:
 
 ## Neue Inhaltsregel
 
-1. Inhalt in `internal/rules/rules.go` eintragen (Konstante und `contentInfo`).
+1. Inhalt in `internal/rules/rules.go` eintragen (Konstante und `contentInfo`),
+   Beschreibung für das Menü in `internal/rules/edit.go`.
 2. In `internal/deck/deck.go` umsetzen: `fill` (füllt ein Textfeld einer
    gemeinsamen Folie) oder `apply` (eigene Folie).
 3. Test ergänzen, `internal/rules/standard.txt` und README aktualisieren.
 
 ## Zusätzliche Tests
 
+- `CT_SLIDES_UI=8791 go test -v ./cmd -run InBrowser -timeout 30m` zeigt die
+  Oberfläche mit einem nachgestellten ChurchTools (Ende: Strg+C).
 - `CT_SLIDES_LIVE=1 go test ./internal/kirchenjahr` prüft die echte Webseite.
 - `CT_SLIDES_OUT=<Ordner> go test ./internal/deck -run RealTemplate` schreibt
   Foliensätze mit der eigenen Vorlage in `assets/` (nicht im Repository), um sie in PowerPoint anzusehen.

@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.1.0.9] - 2026-12-20 14:38:20
+
+- Feature: Oberfläche im Browser mit Regel-Editor
+- Oberfläche im Browser (`serve`, auch per Doppelklick): Anmeldung, Einrichtung,
+  Vorschau, Erstellen und Herunterladen. Nur auf diesem PC erreichbar, Port
+  einstellbar (Standard 8790).
+- Vorlage: Pfad auswählen statt kopieren; die Datei bleibt, wo sie liegt.
+- Zielordner: Neue Foliensätze werden zusätzlich direkt dort gespeichert.
+- Regel-Editor in der Oberfläche: Ablaufposition (aus euren letzten Abläufen und
+  einer Liste üblicher Positionen), Folientemplate und Inhalt über Menüs wählen.
+- Sicherheitsaudit umgesetzt: Link gilt nur einmal, Rückfrage vor dem Öffnen einer
+  Vorlage auf einem fremden Rechner, strengere Grenze gegen präparierte
+  PowerPoint-Dateien, gleichzeitige Änderungen an den Einstellungen bleiben
+  erhalten, Foliensätze werden nie halb geschrieben.
+
 ## [1.0.0.5] - 2026-12-19 15:49:58
 
 - Initial release

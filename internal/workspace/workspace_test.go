@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -139,6 +140,48 @@ func TestNothingIsDeletedThroughLinks(t *testing.T) {
 	}
 	if _, err := os.Stat(old); err != nil {
 		t.Error("foreign file deleted")
+	}
+}
+
+func TestSetTemplateKeepsOtherChanges(t *testing.T) {
+	root, c := create(t)
+	changed := `{"campus_id":3,"campus_name":"Standort Ä","editor_group":"Neu","service_names":["X"],"rules":"regeln.txt","keep_months":24,"eigenes":1}`
+	if err := os.WriteFile(c.settingsPath(), []byte(changed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "v.potx")
+	if err := c.SetTemplate(path); err != nil {
+		t.Fatal(err)
+	}
+	found, _, err := Find(root, 3)
+	if err != nil || found.Settings.EditorGroup != "Neu" || found.Settings.KeepMonths != 24 || found.TemplatePath() != path {
+		t.Errorf("%+v, %v", found, err)
+	}
+	if data, _ := os.ReadFile(c.settingsPath()); !strings.Contains(string(data), `"eigenes": 1`) {
+		t.Errorf("unknown key lost: %s", data)
+	}
+	if left, _ := filepath.Glob(filepath.Join(c.Dir, "*.tmp")); len(left) != 0 {
+		t.Errorf("temporary files: %v", left)
+	}
+}
+
+func TestTemplateMustBeRegularFile(t *testing.T) {
+	for _, path := range []string{t.TempDir(), `\\.\pipe\x`, `\\host\pipe\x`} {
+		if _, err := ReadTemplateFile(path); err == nil {
+			t.Errorf("%s read", path)
+		}
+	}
+	settings := DefaultSettings(3, "A")
+	settings.Template = `\\.\pipe\x`
+	if settings.validate() == nil {
+		t.Error("device accepted")
+	}
+}
+
+func TestIsDecksDir(t *testing.T) {
+	_, c := create(t)
+	if !IsDecksDir(c.DecksDir()) || IsDecksDir(c.SongsDir()) || IsDecksDir(filepath.Join(t.TempDir(), decksDir)) {
+		t.Error("wrong result")
 	}
 }
 

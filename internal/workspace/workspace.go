@@ -4,6 +4,8 @@
 package workspace
 
 import (
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +20,7 @@ import (
 	"github.com/janmz/churchtools-utilities/textnorm"
 
 	"github.com/janmz/churchtools-slides/internal/rules"
+	"github.com/janmz/churchtools-slides/internal/winpath"
 )
 
 // Names inside the working directory.
@@ -43,8 +46,9 @@ type Settings struct {
 	ServiceNames []string `json:"service_names"`
 	// PreacherService is the beginning of the name of the preaching duty.
 	PreacherService string `json:"preacher_service"`
-	Template        string `json:"template"`
-	Rules           string `json:"rules"`
+	// Template is a file in the campus directory or an absolute path.
+	Template string `json:"template"`
+	Rules    string `json:"rules"`
 	// KeepMonths: presentations unchanged for longer are deleted.
 	KeepMonths int `json:"keep_months"`
 }
@@ -109,8 +113,11 @@ func (s Settings) validate() error {
 	if s.KeepMonths < 1 || s.KeepMonths > maxKeepMonths {
 		return fmt.Errorf("keep_months muss zwischen 1 und %d liegen", maxKeepMonths)
 	}
-	if !filepath.IsLocal(s.Template) || !filepath.IsLocal(s.Rules) {
-		return errors.New("template und rules müssen Dateien im Ordner der Gemeinde sein")
+	if !filepath.IsLocal(s.Template) && !filepath.IsAbs(s.Template) || winpath.IsDevice(s.Template) {
+		return errors.New("template muss eine Datei im Ordner der Gemeinde oder ein vollständiger Pfad sein")
+	}
+	if !filepath.IsLocal(s.Rules) {
+		return errors.New("rules muss eine Datei im Ordner der Gemeinde sein")
 	}
 	for _, name := range s.ServiceNames {
 		if textnorm.FoldAlnum(name) != "" {
@@ -120,8 +127,8 @@ func (s Settings) validate() error {
 	return errors.New("service_names ist leer")
 }
 
-// Create sets up the directory of a new campus with a copy of the template
-// and the default rules. The settings are written last, so an interrupted
+// Create sets up the directory of a new campus with the default rules and a
+// copy of the template (not needed when the settings name an absolute path). The settings are written last, so an interrupted
 // setup is repeated. An existing template or rule file is kept; existing
 // settings are an error, because they would differ from the returned ones.
 func Create(root string, settings Settings, template []byte) (*Campus, error) {
@@ -138,18 +145,19 @@ func Create(root string, settings Settings, template []byte) (*Campus, error) {
 			return nil, err
 		}
 	}
-	data, err := json.MarshalIndent(settings, "", "  ")
+	data, err := settings.encode()
 	if err != nil {
 		return nil, err
 	}
-	for _, f := range []struct {
+	type file struct {
 		path    string
 		content []byte
-	}{
-		{c.TemplatePath(), template},
-		{c.RulesPath(), rules.DefaultFile},
-		{c.settingsPath(), append(data, '\n')},
-	} {
+	}
+	files := []file{{c.RulesPath(), rules.DefaultFile}, {c.settingsPath(), data}}
+	if !filepath.IsAbs(settings.Template) {
+		files = append([]file{{c.TemplatePath(), template}}, files...)
+	}
+	for _, f := range files {
 		if err := writeNew(f.path, f.content); err != nil && (f.path == c.settingsPath() || !errors.Is(err, os.ErrExist)) {
 			return nil, err
 		}
@@ -157,19 +165,102 @@ func Create(root string, settings Settings, template []byte) (*Campus, error) {
 	return c, nil
 }
 
-// writeNew creates a file and never overwrites one. The file permissions are
-// those of the shared directory.
-func writeNew(path string, content []byte) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o640)
+func (s Settings) encode() ([]byte, error) {
+	data, err := json.MarshalIndent(s, "", "  ")
+	return append(data, '\n'), err
+}
+
+// SetTemplate changes the template for everybody who uses this campus. The
+// file stays where it is; path must be absolute. Files in the campus directory
+// are stored relative to it, so they are found under any drive letter.
+func (c *Campus) SetTemplate(path string) error {
+	if !filepath.IsAbs(path) {
+		return fmt.Errorf("%q ist kein vollständiger Pfad", path)
+	}
+	settings := c.Settings
+	settings.Template = filepath.Clean(path)
+	if dir, err := filepath.Abs(c.Dir); err == nil {
+		if rel, err := filepath.Rel(dir, path); err == nil && filepath.IsLocal(rel) {
+			settings.Template = rel
+		}
+	}
+	if err := settings.validate(); err != nil {
+		return err
+	}
+	// Others may have changed the file in the meantime: replace only this value.
+	current, err := iolimit.ReadFile(c.settingsPath(), iolimit.MaxConfigBytes)
 	if err != nil {
 		return err
+	}
+	values := map[string]any{}
+	if err := json.Unmarshal(current, &values); err != nil {
+		return fmt.Errorf("%s ist fehlerhaft: %w", c.settingsPath(), err)
+	}
+	values["template"] = settings.Template
+	data, err := json.MarshalIndent(values, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	if err := replaceFile(c.settingsPath(), data); err != nil {
+		return err
+	}
+	c.Settings = settings
+	return nil
+}
+
+// writeTemp writes content to a new file next to path and returns its name.
+// The permissions are those of the shared directory.
+func writeTemp(path string, content []byte) (string, error) {
+	tmp := fmt.Sprintf("%s.%s.tmp", path, rand.Text())
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o640)
+	if err != nil {
+		return "", err
 	}
 	_, err = f.Write(content)
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}
 	if err != nil {
-		_ = os.Remove(path) // incomplete file created by this call
+		_ = os.Remove(tmp)
+	}
+	return tmp, err
+}
+
+// replaceFile replaces a file in one step, so others never read half of it.
+func replaceFile(path string, content []byte) error {
+	tmp, err := writeTemp(path, content)
+	if err != nil {
+		return err
+	}
+	if err = os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+	}
+	return err
+}
+
+// writeNew creates a file and never overwrites one. The name is reserved with
+// an empty file that the complete content replaces in one step, so an
+// interrupted run leaves no damaged presentation behind.
+func writeNew(path string, content []byte) error {
+	if _, err := os.Lstat(path); err == nil {
+		return os.ErrExist
+	}
+	tmp, err := writeTemp(path, content)
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o640)
+	if err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err = f.Close(); err == nil {
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+		_ = os.Remove(path) // reserved by this call
 	}
 	return err
 }
@@ -177,7 +268,12 @@ func writeNew(path string, content []byte) error {
 func (c *Campus) settingsPath() string { return filepath.Join(c.Dir, settingsFile) }
 
 // TemplatePath returns the PowerPoint template of the campus.
-func (c *Campus) TemplatePath() string { return filepath.Join(c.Dir, c.Settings.Template) }
+func (c *Campus) TemplatePath() string {
+	if filepath.IsAbs(c.Settings.Template) {
+		return c.Settings.Template
+	}
+	return filepath.Join(c.Dir, c.Settings.Template)
+}
 
 // RulesPath returns the rule file of the campus.
 func (c *Campus) RulesPath() string { return filepath.Join(c.Dir, c.Settings.Rules) }
@@ -193,6 +289,14 @@ func (c *Campus) ReadTemplate() ([]byte, error) { return ReadTemplateFile(c.Temp
 
 // ReadTemplateFile reads a template with a size limit.
 func ReadTemplateFile(path string) ([]byte, error) {
+	if winpath.IsDevice(path) {
+		return nil, fmt.Errorf("%s ist keine Datei", path)
+	}
+	if info, err := os.Stat(path); err != nil {
+		return nil, err
+	} else if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s ist keine Datei", path)
+	}
 	return iolimit.ReadFile(path, maxTemplateBytes)
 }
 
@@ -207,6 +311,35 @@ func (c *Campus) ReadRules() (*rules.Set, error) {
 		return nil, fmt.Errorf("%s:\n%w", c.RulesPath(), err)
 	}
 	return set, nil
+}
+
+// RulesFile returns the content of the rule file and a fingerprint of it.
+func (c *Campus) RulesFile() (data []byte, version string, err error) {
+	data, err = iolimit.ReadFile(c.RulesPath(), maxRulesBytes)
+	return data, fmt.Sprintf("%x", sha256.Sum256(data)), err
+}
+
+// EditRules changes the rule file if it still has the fingerprint version. The
+// former file is kept with the extension ".bak".
+func (c *Campus) EditRules(version string, edit func(old []byte) ([]byte, error)) error {
+	old, current, err := c.RulesFile()
+	if err != nil {
+		return err
+	}
+	if current != version {
+		return errors.New("die Regeln wurden inzwischen an anderer Stelle geändert – bitte neu laden und die Änderung wiederholen")
+	}
+	data, err := edit(old)
+	if err != nil {
+		return err
+	}
+	if _, err := rules.Parse(data); err != nil {
+		return err
+	}
+	if err := replaceFile(c.RulesPath()+".bak", old); err != nil {
+		return err
+	}
+	return replaceFile(c.RulesPath(), data)
 }
 
 // FindSong returns the presentation in the song directory whose file name is
@@ -236,12 +369,17 @@ func (c *Campus) FindSong(name string) (string, error) {
 // such a name are ever deleted.
 var deckName = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}_\d{4}_[a-z0-9]+(?:_\d+)?\.pptx$`)
 
-// SaveDeck stores a presentation. Earlier versions, which may have been edited
-// by hand, are kept; the new one gets a number.
+// SaveDeck stores a presentation in the directory of the campus.
 func (c *Campus) SaveDeck(start time.Time, name string, data []byte) (string, error) {
 	if err := os.MkdirAll(c.DecksDir(), 0o750); err != nil {
 		return "", err
 	}
+	return SaveDeckIn(c.DecksDir(), start, name, data)
+}
+
+// SaveDeckIn stores a presentation in an existing directory. Earlier versions,
+// which may have been edited by hand, are kept; the new one gets a number.
+func SaveDeckIn(dir string, start time.Time, name string, data []byte) (string, error) {
 	slug := textnorm.FoldAlnum(name)
 	if slug == "" {
 		slug = "gottesdienst"
@@ -252,13 +390,26 @@ func (c *Campus) SaveDeck(start time.Time, name string, data []byte) (string, er
 		if n > 1 {
 			file = fmt.Sprintf("%s_%d.pptx", base, n)
 		}
-		path := filepath.Join(c.DecksDir(), file)
+		path := filepath.Join(dir, file)
 		err := writeNew(path, data)
 		if errors.Is(err, os.ErrExist) {
 			continue
 		}
 		return path, err
 	}
+}
+
+// IsDecksDir reports whether dir is the presentation directory of any campus,
+// also through links. Expired files are deleted there.
+func IsDecksDir(dir string) bool {
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = resolved
+	}
+	if !strings.EqualFold(filepath.Base(dir), decksDir) {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(filepath.Dir(dir), settingsFile))
+	return err == nil
 }
 
 // Deck is a stored presentation.

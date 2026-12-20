@@ -22,7 +22,7 @@ import (
 const (
 	maxParts     = 20000
 	maxFileBytes = 600 << 20 // all parts together, unpacked
-	maxXMLBytes  = 16 << 20  // one parsed part; the XML tree needs about 30 times as much
+	maxXMLBytes  = 16 << 20  // all parsed parts together; the XML trees need about 30 times as much
 )
 
 const (
@@ -50,6 +50,8 @@ const (
 // Package is an opened presentation.
 type Package struct {
 	parts     map[string][]byte
+	parsed    map[string]bool // parts counted in xmlBytes
+	xmlBytes  int
 	defaults  map[string]string // extension → content type
 	overrides map[string]string // part name → content type
 	presPart  string
@@ -77,7 +79,7 @@ func Open(data []byte) (*Package, error) {
 	if len(zr.File) > maxParts {
 		return nil, errors.New("PowerPoint-Datei enthält zu viele Bestandteile")
 	}
-	p := &Package{parts: map[string][]byte{}, defaults: map[string]string{}, overrides: map[string]string{}}
+	p := &Package{parts: map[string][]byte{}, parsed: map[string]bool{}, defaults: map[string]string{}, overrides: map[string]string{}}
 	remaining := int64(maxFileBytes)
 	for _, f := range zr.File {
 		if strings.HasSuffix(f.Name, "/") {
@@ -113,6 +115,19 @@ func validPartName(name string) bool {
 		!strings.ContainsAny(name, "\\:") && !strings.ContainsFunc(name, unicode.IsControl)
 }
 
+// parsePart parses a part; all parts of a file share one size limit.
+func (p *Package) parsePart(name string) (*etree.Document, error) {
+	data := p.parts[name]
+	if !p.parsed[name] {
+		p.parsed[name] = true
+		p.xmlBytes += len(data)
+	}
+	if p.xmlBytes > maxXMLBytes {
+		return nil, errors.New("PowerPoint-Datei enthält zu viel XML")
+	}
+	return parseXML(data)
+}
+
 func readZipFile(f *zip.File, limit int64) ([]byte, error) {
 	r, err := f.Open()
 	if err != nil {
@@ -130,7 +145,7 @@ func readZipFile(f *zip.File, limit int64) ([]byte, error) {
 }
 
 func (p *Package) readContentTypes() error {
-	doc, err := parseXML(p.parts[contentTypesPart])
+	doc, err := p.parsePart(contentTypesPart)
 	if err != nil {
 		return fmt.Errorf("inhaltsverzeichnis der PowerPoint-Datei unlesbar: %w", err)
 	}
@@ -163,7 +178,7 @@ func (p *Package) readPresentation() error {
 	default:
 		return errors.New("datei ist keine PowerPoint-Präsentation")
 	}
-	if p.pres, err = parseXML(p.parts[p.presPart]); err != nil {
+	if p.pres, err = p.parsePart(p.presPart); err != nil {
 		return fmt.Errorf("präsentation unlesbar: %w", err)
 	}
 	p.presRels, err = p.readRels(p.presPart)
@@ -198,11 +213,10 @@ func relsPart(part string) string {
 }
 
 func (p *Package) readRels(part string) ([]relationship, error) {
-	data, ok := p.parts[relsPart(part)]
-	if !ok {
+	if _, ok := p.parts[relsPart(part)]; !ok {
 		return nil, nil
 	}
-	doc, err := parseXML(data)
+	doc, err := p.parsePart(relsPart(part))
 	if err != nil {
 		return nil, fmt.Errorf("verknüpfungen von %s unlesbar: %w", part, err)
 	}

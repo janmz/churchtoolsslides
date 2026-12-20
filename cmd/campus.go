@@ -1,9 +1,11 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,24 +16,27 @@ import (
 
 	"github.com/janmz/churchtools-slides/internal/config"
 	"github.com/janmz/churchtools-slides/internal/pptx"
+	"github.com/janmz/churchtools-slides/internal/winpath"
 	"github.com/janmz/churchtools-slides/internal/workspace"
 )
 
-// session is a logged-in user working on one campus.
-type session struct {
+// account is a logged-in user.
+type account struct {
+	cfg      config.Config
 	client   *ctapi.Client
-	campus   *workspace.Campus
 	loc      *time.Location
+	user     ctapi.Person
 	campuses []ctapi.Campus
 }
 
-// openSession logs in, determines the campus, opens (or creates) its
-// directory and checks the permission.
-func openSession() (*session, error) {
-	cfg, client, err := connect()
-	if err != nil {
-		return nil, err
-	}
+// session is a user working on one campus.
+type session struct {
+	*account
+	campus *workspace.Campus
+}
+
+// openAccount reads the user and the campuses.
+func openAccount(cfg config.Config, client *ctapi.Client) (*account, error) {
 	loc, err := cfg.Location()
 	if err != nil {
 		return nil, err
@@ -44,7 +49,25 @@ func openSession() (*session, error) {
 	if err != nil {
 		return nil, fmt.Errorf("gemeinden (Standorte) nicht lesbar: %w", err)
 	}
-	chosen, err := selectCampus(campuses, user.CampusID, cfg)
+	if len(campuses) == 0 {
+		return nil, errors.New("in ChurchTools ist keine Gemeinde (Standort) sichtbar")
+	}
+	return &account{cfg: cfg, client: client, loc: loc, user: user, campuses: campuses}, nil
+}
+
+// openSession logs in, determines the campus, opens (or creates) its
+// directory and checks the permission. Missing answers are asked for in the
+// terminal.
+func openSession() (*session, error) {
+	cfg, client, err := connect()
+	if err != nil {
+		return nil, err
+	}
+	a, err := openAccount(cfg, client)
+	if err != nil {
+		return nil, err
+	}
+	chosen, err := selectCampus(a)
 	if err != nil {
 		return nil, err
 	}
@@ -65,7 +88,7 @@ func openSession() (*session, error) {
 			settings.EditorGroup = ""
 		}
 	}
-	if err := checkPermission(client, user.ID, settings.EditorGroup); err != nil {
+	if err := checkPermission(client, a.user.ID, settings.EditorGroup); err != nil {
 		return nil, err
 	}
 	if !exists {
@@ -73,35 +96,80 @@ func openSession() (*session, error) {
 			return nil, err
 		}
 	}
-
-	return &session{client: client, campus: campus, loc: loc, campuses: campuses}, nil
+	s := &session{account: a, campus: campus}
+	if host := s.untrustedHost(); host != "" && interactive() {
+		ok, err := ctcli.Confirm(fmt.Sprintf("\nDie Vorlage dieser Gemeinde liegt auf dem Rechner %q. Vertraust du ihm (er erhält deine Windows-Anmeldung)? (j/n): ", textnorm.Printable(host)))
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			if err := a.trust(host); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return s, nil
 }
 
-// selectCampus uses --campus, the user's own campus or the one chosen last;
-// otherwise it asks.
-func selectCampus(campuses []ctapi.Campus, own int, cfg config.Config) (ctapi.Campus, error) {
-	if len(campuses) == 0 {
-		return ctapi.Campus{}, fmt.Errorf("in ChurchTools ist keine Gemeinde (Standort) sichtbar")
+// untrustedHost returns the computer of the template when it differs from the
+// one with the working directory and the user has not confirmed it yet.
+func (s *session) untrustedHost() string {
+	host := winpath.Host(s.campus.TemplatePath())
+	if host == "" || host == winpath.Host(absolute(workDir)) || slices.Contains(s.cfg.TrustedHosts, host) {
+		return ""
 	}
-	byID := map[int]ctapi.Campus{}
+	return host
+}
+
+// trust stores the confirmation of a computer for this user.
+func (a *account) trust(host string) error {
+	if host == "" || slices.Contains(a.cfg.TrustedHosts, host) {
+		return nil
+	}
+	hosts := append(slices.Clone(a.cfg.TrustedHosts), host)
+	if err := ctconfig.SetJSONKey(configPath, config.KeyTrusted, hosts); err != nil {
+		return err
+	}
+	a.cfg.TrustedHosts = hosts
+	return nil
+}
+
+// knownCampus returns the user's own campus, the one chosen last or the only
+// one.
+func (a *account) knownCampus() (ctapi.Campus, bool) {
+	for _, id := range []int{a.user.CampusID, a.cfg.CampusID} {
+		if c, ok := a.campusByID(id); ok {
+			return c, true
+		}
+	}
+	return a.campuses[0], len(a.campuses) == 1
+}
+
+func (a *account) campusByID(id int) (ctapi.Campus, bool) {
+	for _, c := range a.campuses {
+		if c.ID == id {
+			return c, true
+		}
+	}
+	return ctapi.Campus{}, false
+}
+
+// selectCampus uses --campus or the known campus; otherwise it asks.
+func selectCampus(a *account) (ctapi.Campus, error) {
+	campuses := a.campuses
 	named := make([]ctcli.NamedItem, 0, len(campuses))
 	names := make([]string, 0, len(campuses))
 	for _, c := range campuses {
-		byID[c.ID] = c
 		named = append(named, ctcli.NamedItem{ID: c.ID, Name: c.Name})
 		names = append(names, c.Name)
 	}
 	if campusFlag != "" {
 		id, err := ctcli.ResolveNamedItem(ctcli.LookupKind{Flag: "--campus", Label: "Gemeinde", ListCmd: "setup test"}, named, campusFlag)
-		return byID[id], err
+		c, _ := a.campusByID(id)
+		return c, err
 	}
-	for _, id := range []int{own, cfg.CampusID} {
-		if c, ok := byID[id]; ok {
-			return c, nil
-		}
-	}
-	if len(campuses) == 1 {
-		return campuses[0], nil
+	if c, ok := a.knownCampus(); ok {
+		return c, nil
 	}
 	if !interactive() {
 		return ctapi.Campus{}, fmt.Errorf("du bist keiner Gemeinde zugeordnet – bitte mit --campus angeben (möglich: %s)", strings.Join(names, ", "))
@@ -139,16 +207,9 @@ func createCampus(settings workspace.Settings) (*workspace.Campus, error) {
 	if err != nil {
 		return nil, err
 	}
-	data, err := workspace.ReadTemplateFile(path)
+	data, _, err := openTemplate(path)
 	if err != nil {
 		return nil, err
-	}
-	pkg, err := pptx.Open(data)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	if len(pkg.Layouts()) == 0 {
-		return nil, fmt.Errorf("%s enthält keine Folienlayouts", path)
 	}
 	campus, err := workspace.Create(workDir, settings, data)
 	if err != nil {
@@ -159,9 +220,25 @@ func createCampus(settings workspace.Settings) (*workspace.Campus, error) {
 	return campus, nil
 }
 
-// findTemplate looks for template files in the working directory (also in
-// assets/) and asks when there is none or more than one.
-func findTemplate() (string, error) {
+// openTemplate reads a template and checks that it has slide layouts.
+func openTemplate(path string) ([]byte, *pptx.Package, error) {
+	data, err := workspace.ReadTemplateFile(path)
+	if err != nil {
+		return nil, nil, fmt.Errorf("vorlage nicht lesbar: %w", err)
+	}
+	pkg, err := pptx.Open(data)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if len(pkg.Layouts()) == 0 {
+		return nil, nil, fmt.Errorf("%s enthält keine Folienlayouts", path)
+	}
+	return data, pkg, nil
+}
+
+// templateFiles lists the template files in the working directory (also in
+// assets/).
+func templateFiles() []string {
 	var found []string
 	for _, dir := range []string{workDir, filepath.Join(workDir, "assets")} {
 		entries, err := os.ReadDir(dir)
@@ -174,6 +251,13 @@ func findTemplate() (string, error) {
 			}
 		}
 	}
+	return found
+}
+
+// findTemplate takes the template in the working directory and asks when there
+// is none or more than one.
+func findTemplate() (string, error) {
+	found := templateFiles()
 	switch {
 	case len(found) == 1:
 		return found[0], nil

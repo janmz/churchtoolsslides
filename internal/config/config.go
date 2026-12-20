@@ -30,10 +30,29 @@ type Config struct {
 	Timezone                 string `json:"timezone,omitempty"`
 	// CampusID is the campus chosen last, used when the person has none.
 	CampusID int `json:"campus_id,omitempty"`
+	// OutputDir receives an additional copy of every new presentation. It is
+	// personal, because paths differ between PCs. Nothing is deleted there.
+	OutputDir string `json:"output_dir,omitempty"`
+	// TrustedHosts are computers in the network from which a template named in
+	// the shared settings may be opened. Opening sends them the Windows login.
+	TrustedHosts []string `json:"trusted_hosts,omitempty"`
+	// Port of the local web interface, 0 = DefaultPort.
+	Port int `json:"port,omitempty"`
 }
 
-// KeyCampusID is the JSON key of CampusID.
-const KeyCampusID = "campus_id"
+// JSON keys of values that are changed one by one.
+const (
+	KeyCampusID  = "campus_id"
+	KeyOutputDir = "output_dir"
+	KeyPort      = "port"
+	KeyTrusted   = "trusted_hosts"
+)
+
+// DefaultPort of the local web interface.
+const DefaultPort = 8790
+
+// ValidatePort checks a port for the web interface.
+func ValidatePort(port int) error { return ctconfig.ValidateRange("port", port, 1024, 65535) }
 
 // DefaultPath returns the config file in the user profile.
 func DefaultPath() string {

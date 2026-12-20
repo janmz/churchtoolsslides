@@ -8,25 +8,39 @@ needed to create it. The program's user interface is German.
 
 ## Quick start
 
-1. Create a shared working directory (e.g. on a network drive) and put the
-   PowerPoint template (`.potx`) into it.
+1. Create a shared working directory (e.g. on a network drive).
 2. Put `churchtools-slides.exe` on your own PC, create a shortcut to it and enter
-   the working directory as "Start in" in the properties of the shortcut. Then
-   start the shortcut. Do not put the program into the shared directory:
-   anybody with write access there could replace it.
-3. On the first start, enter the ChurchTools instance and your login. If you do
-   not belong to a campus, choose one. For a new campus the program asks for the
-   authorised ChurchTools group (suggestion: `Folieneditoren`).
+   the working directory as "Start in" in the properties of the shortcut. Do not
+   put the program into the shared directory: anybody with write access there
+   could replace it.
+3. Double-click the shortcut. The web interface opens in your browser; on the
+   first start log in there and, for a new campus, choose the authorised
+   ChurchTools group (suggestion: `Folieneditoren`) and the PowerPoint template.
 
-From then on just start it: the program finds the next service, creates the
-slides and prints the path of the file. Anything to check (e.g. nobody entered
-for the sermon) is listed at the end under "Bitte prüfen".
+From then on: start it, choose the service, click "Foliensatz erstellen".
+Anything to check (e.g. nobody entered for the sermon) is listed under "Bitte
+prüfen".
+
+## Web interface
+
+- It is only reachable on this PC (`http://127.0.0.1:8790`) and only with the link
+  the program opens on start. It works once; afterwards the address is enough in
+  the same browser, for another one the program window shows a new link. Keep the
+  window open; quit with Ctrl+C.
+- **Port**: save it under "Programm" (used from the next start on) or pass
+  `--port` once.
+- **PowerPoint template**: choose its path; the file stays where it is. The path
+  applies to everybody in the campus, so everybody should be able to reach it.
+- **Output directory** ("Zielordner"): every new presentation is also stored here,
+  with `create` as well. The setting is personal; nothing is deleted there.
+- Slides for songs without a song book number can be chosen after the preview.
 
 ## Commands
 
 | Command | Purpose |
 | --- | --- |
-| `churchtools-slides` | slides for the next service |
+| `churchtools-slides serve` | web interface (also by double click); `--port`, `--no-browser` |
+| `churchtools-slides` | slides for the next service, in the terminal |
 | `… --date 2026-12-24` | service on a certain day |
 | `… --dry-run` | only show which slides would be created |
 | `… layouts` | slide templates and text boxes of the template file |
@@ -41,7 +55,7 @@ For all commands: `--campus` (other campus), `--dir` (other working directory),
 ```text
 gemeinden/<name>-<id>/
   einstellungen.json   settings of the campus
-  vorlage.potx         PowerPoint template
+  vorlage.potx         PowerPoint template (only when set up in the terminal)
   regeln.txt           rules
   lieder/              song slides (.pptx), file name = name of the song
   foliensaetze/        created presentations
@@ -55,6 +69,7 @@ personal login is stored separately, encrypted, in the user profile.
 | `editor_group` | ChurchTools group whose members may use the program (empty = everybody) | `Folieneditoren` |
 | `service_names` | an event is a service when its name contains one of these words | `Gottesdienst`, `Godi` |
 | `preacher_service` | beginning of the name of the preaching duty | `Predigt` |
+| `template` | PowerPoint template: file in the campus directory or full path | `vorlage.potx` |
 | `keep_months` | a presentation is deleted this many months after its last change or the service, as soon as a new one is created (1–120) | `6` |
 
 The group guards the use of the program. Who can open the files themselves is
@@ -62,7 +77,12 @@ decided by the permissions of the directory.
 
 ## Rules
 
-Each line of `regeln.txt` has three fields:
+The easiest way is "Regeln bearbeiten" in the web interface: position, slide
+template and content are chosen from menus. They offer the titles of your recent
+running plans, usual positions and all slide templates of the template file.
+Comments in the file are kept; the former version is stored as `regeln.txt.bak`.
+
+The file can also be edited directly. Each line of `regeln.txt` has three fields:
 
 ```text
 "position/name"  "slide template"     "content"
@@ -85,7 +105,7 @@ Each line of `regeln.txt` has three fields:
 | `Lesung` | "Lesung:" and the Bible passage |
 | `Predigt` | slide for the sermon |
 | `NächsterGoDi` | day, time and preacher of the next service |
-| `Statisch-<template>` | slide with this template, without text |
+| `Statisch-<template>` | slide with this template, without text (`Statisch` alone: template of the 2nd field) |
 
 Song number and verses are searched in the title, the linked song and the note,
 e.g. `GB 42,1-4`, `42 GB`, `GB 42 Str. 1+3`.

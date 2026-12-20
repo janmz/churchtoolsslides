@@ -67,7 +67,7 @@ func (p *Package) Layouts() []*Layout { return p.layouts }
 func (p *Package) readLayouts() error {
 	seen := map[string]bool{} // each layout once, also in damaged files
 	for _, master := range p.masterParts() {
-		doc, err := parseXML(p.parts[master])
+		doc, err := p.parsePart(master)
 		if err != nil {
 			return fmt.Errorf("folienmaster unlesbar: %w", err)
 		}
@@ -97,7 +97,7 @@ func (p *Package) readLayouts() error {
 }
 
 func (p *Package) readLayout(part string) (*Layout, error) {
-	doc, err := parseXML(p.parts[part])
+	doc, err := p.parsePart(part)
 	if err != nil {
 		return nil, fmt.Errorf("folienlayout %s unlesbar: %w", part, err)
 	}

@@ -209,6 +209,21 @@ func TestOpenRejectsManipulatedFiles(t *testing.T) {
 	if _, err := parseXML(make([]byte, maxXMLBytes+1)); err == nil {
 		t.Error("huge XML accepted")
 	}
+	// Many parts share the limit.
+	p := &Package{parts: map[string][]byte{}, parsed: map[string]bool{}}
+	var err error
+	for i := range 5 {
+		name := fmt.Sprint(i)
+		p.parts[name] = []byte("<a>" + strings.Repeat(" ", maxXMLBytes/4) + "</a>")
+		for range 2 { // reading again does not count
+			if _, err = p.parsePart(name); err != nil && i < 3 {
+				t.Fatal(i, err)
+			}
+		}
+	}
+	if err == nil {
+		t.Error("huge XML in several parts accepted")
+	}
 }
 
 func TestFittingSize(t *testing.T) {

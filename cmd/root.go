@@ -31,7 +31,8 @@ PowerPoint-Foliensatz. Vorlage, Regeln und fertige Foliensätze liegen im
 aktuellen Verzeichnis (Ordner "gemeinden"), das mehrere Personen gemeinsam
 nutzen können.
 
-Ohne Befehl startet das Programm mit 'create'. Beim ersten Start wird die
+Ohne Befehl startet das Programm mit 'create', bei Doppelklick mit der
+Oberfläche im Browser ('serve'). Beim ersten Start wird die
 Anmeldung an ChurchTools eingerichtet.`,
 	Version: "undefined",
 	Args:    ctcli.NoSubcommandArgs,
@@ -59,7 +60,8 @@ func init() {
 	addCreateFlags(rootCmd)
 	addCreateFlags(createCmd)
 	setupCmd.AddCommand(setupInitCmd, setupTestCmd)
-	rootCmd.AddCommand(createCmd, layoutsCmd, decksCmd, setupCmd)
+	addServeFlags(serveCmd)
+	rootCmd.AddCommand(serveCmd, createCmd, layoutsCmd, decksCmd, setupCmd)
 }
 
 // interactive reports whether questions can be asked. NUL is a character
