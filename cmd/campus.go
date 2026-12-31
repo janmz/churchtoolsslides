@@ -113,8 +113,11 @@ func openSession() (*session, error) {
 
 // untrustedHost returns the computer of the template when it differs from the
 // one with the working directory and the user has not confirmed it yet.
-func (s *session) untrustedHost() string {
-	host := winpath.Host(s.campus.TemplatePath())
+func (s *session) untrustedHost() string { return s.untrustedHostOf(s.campus.TemplatePath()) }
+
+// untrustedHostOf is untrustedHost for another path, such as the song directory.
+func (s *session) untrustedHostOf(path string) string {
+	host := winpath.Host(path)
 	if host == "" || host == winpath.Host(absolute(workDir)) || slices.Contains(s.cfg.TrustedHosts, host) {
 		return ""
 	}
@@ -211,6 +214,10 @@ func createCampus(settings workspace.Settings) (*workspace.Campus, error) {
 	if err != nil {
 		return nil, err
 	}
+	if !filepath.IsAbs(settings.Template) {
+		// Keep the kind of file, so that PowerPoint can open the copy.
+		settings.Template = strings.TrimSuffix(settings.Template, filepath.Ext(settings.Template)) + strings.ToLower(filepath.Ext(path))
+	}
 	campus, err := workspace.Create(workDir, settings, data)
 	if err != nil {
 		return nil, err
@@ -246,12 +253,18 @@ func templateFiles() []string {
 			continue // assets/ is optional
 		}
 		for _, e := range entries {
-			if !e.IsDir() && strings.EqualFold(filepath.Ext(e.Name()), ".potx") && !strings.HasPrefix(e.Name(), "~$") {
+			if !e.IsDir() && isTemplateFile(e.Name()) && !strings.HasPrefix(e.Name(), "~$") {
 				found = append(found, filepath.Join(dir, e.Name()))
 			}
 		}
 	}
 	return found
+}
+
+// isTemplateFile reports whether a file name is a PowerPoint template.
+func isTemplateFile(name string) bool {
+	ext := strings.ToLower(filepath.Ext(name))
+	return ext == ".potx" || ext == ".potm"
 }
 
 // findTemplate takes the template in the working directory and asks when there
@@ -262,7 +275,7 @@ func findTemplate() (string, error) {
 	case len(found) == 1:
 		return found[0], nil
 	case !interactive():
-		return "", fmt.Errorf("genau eine PowerPoint-Vorlage (.potx) im Arbeitsverzeichnis erwartet, gefunden: %d", len(found))
+		return "", fmt.Errorf("genau eine PowerPoint-Vorlage (.potx/.potm) im Arbeitsverzeichnis erwartet, gefunden: %d", len(found))
 	case len(found) > 1:
 		i, err := choose("Welche PowerPoint-Vorlage soll die Gemeinde verwenden?", found)
 		if err != nil {
@@ -270,7 +283,7 @@ func findTemplate() (string, error) {
 		}
 		return found[i], nil
 	}
-	line, err := ctcli.ReadLine("Pfad der PowerPoint-Vorlage (.potx oder .pptx): ")
+	line, err := ctcli.ReadLine("Pfad der PowerPoint-Vorlage (.potx, .potm oder .pptx): ")
 	return cleanPath(line), err
 }
 

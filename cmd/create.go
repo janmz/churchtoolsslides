@@ -2,8 +2,11 @@ package cmd
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -15,6 +18,7 @@ import (
 	"github.com/janmz/churchtools-slides/internal/agenda"
 	"github.com/janmz/churchtools-slides/internal/deck"
 	"github.com/janmz/churchtools-slides/internal/kirchenjahr"
+	"github.com/janmz/churchtools-slides/internal/parish"
 	"github.com/janmz/churchtools-slides/internal/pptx"
 	"github.com/janmz/churchtools-slides/internal/rules"
 	"github.com/janmz/churchtools-slides/internal/workspace"
@@ -82,8 +86,36 @@ type answers struct {
 	// day chooses when a date has more than one name in the church year.
 	day func(titles []string) (int, error)
 	// songFile returns the slides of a song without a song book number; found
-	// is the file from the song directory ("" = none).
-	songFile func(song agenda.Song, found string) (string, error)
+	// are the files of the song directory for its name.
+	songFile func(song agenda.Song, found workspace.SongMatches) (string, error)
+	// rules replaces the rule file, e.g. with unsaved rules of the editor;
+	// their templates are not checked.
+	rules *rules.Set
+	// cache keeps loaded data between plans; nil = load everything.
+	cache *planCache
+	// lists may change which entries of a merged list come onto the slides;
+	// nil = the entries found in all sources.
+	lists func(list *deck.List)
+	// progress gets what is being done, e.g. for the page; nil = nothing.
+	progress func(text string)
+	// sermon is the choice of the page for the sermon slides, stored for the
+	// service; nil = the stored one.
+	sermon *workspace.SermonChoice
+}
+
+// note reports progress, if somebody listens.
+func (a answers) note(text string) {
+	if a.progress != nil {
+		a.progress(text)
+	}
+}
+
+// loading is cachedLoad with a progress note when something is loaded.
+func loading[T any](a answers, name, text string, load func() (T, error)) (T, error) {
+	return cachedLoad(a.cache, name, func() (T, error) {
+		a.note(text)
+		return load()
+	})
 }
 
 // job is the planned presentation for one service.
@@ -91,36 +123,198 @@ type job struct {
 	event    ctapi.Event
 	start    time.Time
 	template *pptx.Package
+	items    []agenda.Item
 	steps    []deck.Step
 	warnings []string
+	// sermon is the position with the content "Predigt", nil = none; choice
+	// is what was chosen for it.
+	sermon *agenda.Item
+	choice workspace.SermonChoice
 }
 
 // plan reads the running plan of the service and applies the rules.
 func (s *session) plan(event ctapi.Event, next *ctapi.Event, a answers) (*job, error) {
-	template, ruleSet, err := s.loadChecked()
+	var template *pptx.Package
+	ruleSet := a.rules
+	var err error
+	a.note("Vorlage und Regeln werden gelesen …")
+	if ruleSet == nil {
+		template, ruleSet, err = s.loadChecked()
+	} else {
+		template, err = s.loadTemplate()
+	}
 	if err != nil {
 		return nil, err
 	}
-	items, err := agenda.Load(s.client, event.ID)
+	items, err := loading(a, "items", "Ablauf wird aus ChurchTools gelesen …", func() ([]agenda.Item, error) { return agenda.Load(s.client, event.ID) })
 	if err != nil {
 		return nil, err
 	}
-	j := &job{event: event, start: event.StartDate.In(s.loc), template: template}
+	j := &job{event: event, start: event.StartDate.In(s.loc), template: template, items: items}
 	in := deck.Input{
 		Items: items, Rules: ruleSet, Service: deck.Service{Name: event.Name, Start: j.start},
-		Verse:    func() (kirchenjahr.Verse, error) { return loadVerse(j.start, a.day) },
-		SongFile: s.songFileFinder(a.songFile),
+		Verse: func() (kirchenjahr.Verse, error) {
+			return loading(a, "verse", "Wochenspruch wird gelesen …", func() (kirchenjahr.Verse, error) { return loadVerse(j.start, a.day) })
+		},
+		SongFile: s.songFileFinder(j, a),
 	}
+	findLast := s.lastSlideFinder(j.start)
+	in.LastSlide = func(template string) (string, int, error) {
+		r, err := loading(a, "last:"+textnorm.FoldAlnum(template), "Frühere Foliensätze werden nach „"+template+"“ durchsucht …", func() (lastSlide, error) { return findLast(template) })
+		return r.file, r.slide, err
+	}
+	source := s.parish()
+	in.Birthdays = func(from, to time.Time) ([]parish.Birthday, error) {
+		return loading(a, "birthdays", "Geburtstage werden aus ChurchTools gelesen …", func() ([]parish.Birthday, error) { return source.Birthdays(from, to) })
+	}
+	in.Activities = func(from, to time.Time) ([]parish.Activity, []string, error) {
+		type result struct {
+			activities []parish.Activity
+			notes      []string
+		}
+		r, err := loading(a, "activities", "Termine und Abwesenheiten werden gelesen …", func() (result, error) {
+			activities, notes, err := source.Activities(from, to)
+			return result{activities, notes}, err
+		})
+		return r.activities, r.notes, err
+	}
+	newsTitle, birthdayTitle := s.campus.Settings.PostTitles()
+	in.Posts = func() (deck.Posts, error) {
+		return loading(a, "posts", "Beiträge der Gemeinde werden gelesen …", func() (deck.Posts, error) {
+			found, err := source.LatestPosts(j.start, newsTitle, birthdayTitle)
+			if err != nil {
+				return deck.Posts{}, err
+			}
+			return deck.Posts{News: found[0], Birthdays: found[1]}, nil
+		})
+	}
+	in.Select = a.lists
 	if next != nil {
-		service, err := s.nextService(*next)
+		service, err := loading(a, "next", "Nächster Gottesdienst wird gelesen …", func() (deck.Service, error) { return s.nextService(*next) })
 		if err != nil {
 			j.warnings = append(j.warnings, fmt.Sprintf("Dienste nicht lesbar, die Predigt im nächsten Gottesdienst fehlt: %v", err))
 		}
 		in.Next = &service
 	}
+	if err := s.sermon(j, a.sermon, &in); err != nil {
+		return nil, err
+	}
+	a.note("Folien werden geplant …")
 	steps, warnings, err := deck.Plan(in)
 	j.steps, j.warnings = steps, append(j.warnings, warnings...)
 	return j, err
+}
+
+// sermon reads the choice for the sermon slides, or stores the one given.
+func (s *session) sermon(j *job, given *workspace.SermonChoice, in *deck.Input) error {
+	j.sermon = deck.SermonItem(in.Items, in.Rules)
+	choice, err := s.campus.Sermon(j.start)
+	if err != nil {
+		j.warnings = append(j.warnings, fmt.Sprintf("Auswahl zur Predigt nicht lesbar, es gilt „ohne Text“: %v", err))
+	}
+	if given != nil {
+		for _, mode := range given.Modes {
+			if !deck.ValidSermonMode(mode) {
+				return fmt.Errorf("unbekannte Auswahl zur Predigt: %q", mode)
+			}
+		}
+		choice = *given
+		if err := s.campus.SaveSermon(j.start, choice); err != nil {
+			return fmt.Errorf("auswahl zur Predigt nicht gespeichert: %w", err)
+		}
+	}
+	choice.Modes = slices.DeleteFunc(slices.Clone(choice.Modes), func(m string) bool { return !deck.ValidSermonMode(m) })
+	if len(choice.Modes) == 0 {
+		choice.Modes = []string{deck.SermonFixed}
+	}
+	j.choice = choice
+	in.Sermon = deck.Sermon{Modes: choice.Modes, German: choice.German, English: choice.English, Image: s.campus.SermonPicture(j.start)}
+	return nil
+}
+
+// lastSlide is a slide in a stored presentation; file "" = none.
+type lastSlide struct {
+	file  string
+	slide int
+}
+
+// lastSlideFinder searches the presentations of other services, in the
+// directory of the campus and in the personal output directory, for a slide
+// with a template: nearest service date first, then the current version
+// before earlier ones (.bak), then the newer file. Unreadable files and slides
+// that cannot be copied are skipped.
+func (s *session) lastSlideFinder(start time.Time) func(template string) (lastSlide, error) {
+	layouts := map[string][]string{} // file → layout of each copyable slide ("" = not), nil = unreadable
+	return func(template string) (lastSlide, error) {
+		decks, err := s.campus.Decks()
+		if err != nil {
+			return lastSlide{}, err
+		}
+		if dir := s.cfg.OutputDir; dir != "" && !workspace.IsDecksDir(dir) {
+			more, err := workspace.DatedDecks(dir)
+			if err != nil {
+				return lastSlide{}, fmt.Errorf("zielordner: %w", err)
+			}
+			decks = append(decks, more...)
+		}
+		y, m, d := start.Date()
+		day := time.Date(y, m, d, 0, 0, 0, 0, s.loc)
+		type candidate struct {
+			workspace.Deck
+			days   int
+			backup bool
+		}
+		var candidates []candidate
+		for _, stored := range decks {
+			date, err := time.ParseInLocation(time.DateOnly, filepath.Base(stored.Path)[:10], s.loc)
+			if err != nil || date.Equal(day) {
+				continue // the service itself
+			}
+			days := int(math.Round(math.Abs(date.Sub(day).Hours()) / 24))
+			candidates = append(candidates, candidate{stored, days, workspace.IsBackup(stored.Path)})
+		}
+		sort.SliceStable(candidates, func(i, j int) bool {
+			a, b := candidates[i], candidates[j]
+			switch {
+			case a.days != b.days:
+				return a.days < b.days
+			case a.backup != b.backup:
+				return !a.backup
+			}
+			return a.Modified.After(b.Modified)
+		})
+		want := textnorm.FoldAlnum(template)
+		for _, c := range candidates {
+			names, ok := layouts[c.Path]
+			if !ok {
+				if pkg, err := deck.LoadOutline(c.Path); err == nil {
+					names = pkg.SlideLayouts()
+					for i := range names {
+						if pkg.CheckSlideImport(i) != nil {
+							names[i] = ""
+						}
+					}
+				}
+				layouts[c.Path] = names
+			}
+			for i, name := range names {
+				if textnorm.FoldAlnum(name) == want {
+					return lastSlide{c.Path, i}, nil
+				}
+			}
+		}
+		return lastSlide{}, nil
+	}
+}
+
+// parish reads birthdays and activities with the settings of the campus.
+func (s *session) parish() *parish.Source {
+	settings := s.campus.Settings
+	return &parish.Source{
+		Client: s.client, Loc: s.loc, CampusID: settings.CampusID, SingleCampus: len(s.campuses) == 1,
+		BirthdayGroup: settings.BirthdayGroup, PastorGroup: settings.PastorGroup, GroupCalendars: settings.GroupCalendars,
+		WithoutConsent: settings.BirthdaysWithoutConsent,
+	}
 }
 
 // savedDeck is a created presentation.
@@ -130,9 +324,17 @@ type savedDeck struct {
 	copied string // in the personal output directory, "" = none
 }
 
-// save builds the presentation, stores it and deletes expired ones.
-func (s *session) save(j *job) (savedDeck, error) {
-	data, slides, warnings, err := deck.Build(j.template, j.steps)
+// save builds the presentation, stores it and deletes expired ones; progress
+// (nil = none) gets what is being done.
+func (s *session) save(j *job, progress func(text string)) (savedDeck, error) {
+	note := func(format string, args ...any) {
+		if progress != nil {
+			progress(fmt.Sprintf(format, args...))
+		}
+	}
+	data, slides, warnings, err := deck.BuildWithProgress(j.template, j.steps, func(slides, done, total int) {
+		note("%d Folien erzeugt (Schritt %d von %d) …", slides, done, total)
+	})
 	j.warnings = append(j.warnings, warnings...)
 	if err != nil {
 		return savedDeck{}, err
@@ -142,21 +344,36 @@ func (s *session) save(j *job) (savedDeck, error) {
 	}
 	s.removeExpired(j)
 	result := savedDeck{slides: slides}
-	if result.path, err = s.campus.SaveDeck(j.start, j.event.Name, data); err != nil {
+	note("Foliensatz mit %d Folien wird gespeichert …", slides)
+	var backup string
+	if result.path, backup, err = s.campus.SaveDeck(j.start, data); err != nil {
 		return result, fmt.Errorf("foliensatz nicht gespeichert: %w", err)
 	}
+	noteBackup(j, backup)
 	if absolute, err := filepath.Abs(result.path); err == nil {
 		result.path = absolute
 	}
 	if dir := s.cfg.OutputDir; dir != "" {
 		if workspace.IsDecksDir(dir) {
 			j.warnings = append(j.warnings, "Nicht im Zielordner gespeichert: Er ist die Ablage einer Gemeinde, dort wird nach Ablauf der Frist gelöscht.")
-		} else if result.copied, err = workspace.SaveDeckIn(dir, j.start, j.event.Name, data); err != nil {
-			result.copied = ""
-			j.warnings = append(j.warnings, fmt.Sprintf("Nicht im Zielordner gespeichert: %v", err))
+		} else {
+			note("Kopie im Zielordner wird gespeichert …")
+			if result.copied, backup, err = workspace.SaveDeckIn(dir, j.start, data); err != nil {
+				result.copied = ""
+				j.warnings = append(j.warnings, fmt.Sprintf("Nicht im Zielordner gespeichert: %v", err))
+			} else {
+				noteBackup(j, backup)
+			}
 		}
 	}
 	return result, nil
+}
+
+// noteBackup tells where the former version of the presentation is now.
+func noteBackup(j *job, backup string) {
+	if backup != "" {
+		j.warnings = append(j.warnings, "Die vorige Fassung heißt jetzt "+backup+".")
+	}
 }
 
 // removeExpired deletes presentations whose storage period is over. A problem
@@ -198,7 +415,7 @@ func runCreate(cmd *cobra.Command) error {
 		printWarnings(j.warnings)
 		return nil
 	}
-	saved, err := s.save(j)
+	saved, err := s.save(j, nil)
 	if err != nil {
 		return err
 	}
@@ -258,9 +475,21 @@ func terminalAnswers(songsDir string) answers {
 			fmt.Fprintf(os.Stderr, "Warnung: Mehrere Tage im Kirchenjahr (%s), verwendet wird der erste.\n", textnorm.Printable(strings.Join(titles, ", ")))
 			return 0, nil
 		},
-		songFile: func(song agenda.Song, found string) (string, error) {
-			if found != "" || !interactive() {
-				return found, nil
+		songFile: func(song agenda.Song, found workspace.SongMatches) (string, error) {
+			if found.Exact != "" || !interactive() {
+				return found.Exact, nil
+			}
+			if len(found.Similar) > 0 {
+				options := append(slices.Clone(found.Similar), "Andere Datei angeben", "Ohne Liedfolien")
+				i, err := choose(fmt.Sprintf("Welche Fassung der Liedfolien für %q?", song.Name), options)
+				switch {
+				case err != nil:
+					return "", err
+				case i < len(found.Similar):
+					return found.Similar[i], nil
+				case i == len(options)-1:
+					return "", nil
+				}
 			}
 			return askSongFile(song.Name, songsDir)
 		},
@@ -268,19 +497,31 @@ func terminalAnswers(songsDir string) answers {
 }
 
 // songFileFinder returns a function that finds the slides of a song in the
-// song directory and then calls ask. Each song is asked for only once.
-func (s *session) songFileFinder(ask func(agenda.Song, string) (string, error)) func(agenda.Song) (string, error) {
+// song directory and then calls ask. Each song is asked for only once; the
+// directory is read once, and not at all on a computer the user has not
+// confirmed.
+func (s *session) songFileFinder(j *job, a answers) func(agenda.Song) (string, error) {
+	ask := a.songFile
 	known := map[string]string{}
+	var files []string
+	listed := false
 	return func(song agenda.Song) (string, error) {
 		key := textnorm.FoldAlnum(song.Name)
 		if path, ok := known[key]; ok && key != "" {
 			return path, nil
 		}
-		path, err := s.campus.FindSong(song.Name)
-		if err != nil {
-			return "", err
+		if !listed {
+			listed = true
+			dir := s.campus.SongsDir()
+			var err error
+			if host := s.untrustedHostOf(dir); host != "" {
+				j.warnings = append(j.warnings, fmt.Sprintf("Der Liedordner liegt auf dem Rechner %q, dem du noch nicht zugestimmt hast – bitte den Liedordner einmal neu auswählen.", host))
+			} else if files, err = loading(a, "songs:"+dir, "Liedordner wird durchsucht …", s.campus.SongFiles); err != nil {
+				j.warnings = append(j.warnings, fmt.Sprintf("Liedordner %s nicht lesbar: %v", dir, err))
+			}
 		}
-		if path, err = ask(song, path); err != nil {
+		path, err := ask(song, workspace.MatchSongs(files, song.Name))
+		if err != nil {
 			return "", err
 		}
 		known[key] = path

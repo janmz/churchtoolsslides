@@ -33,12 +33,14 @@ func TestDefaultFile(t *testing.T) {
 		t.Errorf("after = %s", got)
 	}
 	for title, want := range map[string]string{
-		"Eingangslied GB 42":      "Lied@Lied Gesangbuch",
-		"Schöpfer der Welt GB 42": "Lied@Lied Gesangbuch",
-		"Schlusslied: Rückenwind": "Lied@Lied Gesangbuch",
-		"Schriftlesung Jes 60,1":  "Lesung@Lesung",
-		"Predigt: Licht":          "Predigt@Trennfolie weiß",
-		"Abkündigungen":           "",
+		"Eingangslied GB 42":             "Lied@Lied Gesangbuch",
+		"Schöpfer der Welt GB 42":        "Lied@Lied Gesangbuch",
+		"Schlusslied: Rückenwind":        "Lied@Lied Gesangbuch",
+		"Lobpreis-Lied: Ein Licht":       "Lied@Lied Gesangbuch",
+		"Eröffnungslied: Es ist ein Ros": "Lied@Lied Gesangbuch",
+		"Schriftlesung Jes 60,1":         "Lesung@Lesung",
+		"Predigt: Licht":                 "Predigt@Trennfolie weiß",
+		"Abkündigungen":                  "",
 	} {
 		if got := contents(set.For(agenda.Item{Type: "text", Title: title, Number: 1})); got != want {
 			t.Errorf("%q: got %q, want %q", title, got, want)

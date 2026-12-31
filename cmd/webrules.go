@@ -177,14 +177,31 @@ func checkRows(rows []rules.Row, layouts []*pptx.Layout) error {
 		case len(row.Contents) == 0:
 			fail("Der Inhalt fehlt.")
 		}
-		if strings.TrimSpace(row.Template) == "" {
-			fail("Das Folientemplate fehlt.")
-		} else if _, err := deck.FindLayout(layouts, row.Template); err != nil {
-			fail("Das Folientemplate %q gibt es in der Vorlage nicht.", row.Template)
+		noSlide := slices.Contains(row.Contents, rules.NoSlide)
+		switch {
+		case noSlide && strings.TrimSpace(row.Template) != "":
+			fail("Bei %q bleibt das Folientemplate leer.", rules.NoSlide)
+		case noSlide && len(row.Contents) > 1:
+			fail("%q steht allein, ohne weitere Inhalte.", rules.NoSlide)
+		case strings.TrimSpace(row.Template) == "":
+			if !row.OwnTemplate() {
+				fail("Das Folientemplate fehlt.")
+			}
+		default:
+			if _, err := deck.FindLayout(layouts, row.Template); err != nil {
+				fail("Das Folientemplate %q gibt es in der Vorlage nicht.", row.Template)
+			}
 		}
 		for _, content := range row.Contents {
 			if row.Outside() && content.NeedsItem() {
 				fail("%q braucht einen Ablaufpunkt und ist vor oder nach dem Ablauf nicht möglich.", content)
+			}
+			if base, own := content.Split(); base == rules.Pull {
+				if own == "" {
+					fail("Bei %q fehlt das Folientemplate, das vorgezogen wird.", rules.Pull)
+				} else if _, err := deck.FindLayout(layouts, own); err != nil {
+					fail("Das Folientemplate %q (%s) gibt es in der Vorlage nicht.", own, rules.Pull)
+				}
 			}
 		}
 	}

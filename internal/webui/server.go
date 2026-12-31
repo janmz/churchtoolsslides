@@ -42,10 +42,15 @@ var staticFiles embed.FS
 // sent as JSON.
 type Action func(body []byte) (any, error)
 
+// Stream is an action that reports what it is doing: each call of progress
+// sends a line {"progress": text}, the end {"result": …} or {"error": …}.
+type Stream func(body []byte, progress func(text string)) (any, error)
+
 // Server is the web interface.
 type Server struct {
 	Port    int
 	Actions map[string]Action // POST /api/<name>
+	Streams map[string]Stream // POST /stream/<name>, answered as JSON lines
 	// Deck returns the path of a stored presentation for the download.
 	Deck func(name string) (string, error)
 
@@ -93,6 +98,7 @@ func (s *Server) handler() http.Handler {
 	mux.Handle("GET /", http.FileServerFS(static))
 	mux.HandleFunc("POST /zugang", s.serveKey)
 	mux.HandleFunc("POST /api/{action}", s.withKey(s.serveAction))
+	mux.HandleFunc("POST /stream/{action}", s.withKey(s.serveStream))
 	mux.HandleFunc("GET /foliensatz/{name}", s.withKey(s.serveDeck))
 	return s.guard(http.NewCrossOriginProtection().Handler(mux))
 }
@@ -101,7 +107,7 @@ func (s *Server) handler() http.Handler {
 func (s *Server) guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Cache-Control", "no-store")
@@ -174,6 +180,39 @@ func (s *Server) serveAction(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_, _ = w.Write(data)
+}
+
+// serveStream runs a Stream; once the first line is sent the status is 200,
+// errors come as the last line.
+func (s *Server) serveStream(w http.ResponseWriter, r *http.Request) {
+	stream, ok := s.Streams[r.PathValue("action")]
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	var body json.RawMessage
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes)).Decode(&body); err != nil {
+		http.Error(w, "Anfrage fehlerhaft", http.StatusBadRequest)
+		return
+	}
+	w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
+	flusher, _ := w.(http.Flusher)
+	send := func(line any) {
+		data, err := json.Marshal(line)
+		if err != nil {
+			data, _ = json.Marshal(map[string]string{"error": "Antwort fehlerhaft"})
+		}
+		_, _ = w.Write(append(data, '\n'))
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
+	result, err := stream(body, func(text string) { send(map[string]string{"progress": PrintableLines(text)}) })
+	if err != nil {
+		send(map[string]string{"error": PrintableLines(err.Error())})
+		return
+	}
+	send(map[string]any{"result": result})
 }
 
 func (s *Server) serveDeck(w http.ResponseWriter, r *http.Request) {

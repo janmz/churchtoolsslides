@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,6 +25,12 @@ type fake struct {
 	campusID int
 	group    string
 	agenda   string
+	// posts is the answer of /posts, "" = none.
+	posts string
+	// agendaLoads counts the requests of the running plan.
+	agendaLoads int32
+	// requests counts all requests.
+	requests int32
 }
 
 func (f *fake) handler() http.Handler {
@@ -45,6 +52,13 @@ func (f *fake) handler() http.Handler {
 	reply("/api/persons/5/groups", func() string {
 		return fmt.Sprintf(`{"data":[{"group":{"title":%q,"domainIdentifier":"9","apiUrl":"https://x.example/api/groups/9"}}],"meta":{"pagination":{"current":1,"lastPage":1}}}`, f.group)
 	})
+	reply("/api/posts", func() string {
+		if f.posts == "" {
+			return `{"data":[]}`
+		}
+		return f.posts
+	})
+	reply("/api/groups", fixed(`{"data":[{"id":30,"name":"Geburtstag ja"},{"id":31,"name":"Pfarrer"}]}`))
 	reply("/api/events", func() string {
 		event := func(id, calendar int, name string, days int, services string) string {
 			start := time.Now().UTC().AddDate(0, 0, days).Truncate(time.Hour)
@@ -60,6 +74,7 @@ func (f *fake) handler() http.Handler {
 		}, ",") + `]}`
 	})
 	mux.HandleFunc("/api/events/102/agenda", func(w http.ResponseWriter, _ *http.Request) {
+		atomic.AddInt32(&f.agendaLoads, 1)
 		if f.agenda == "" {
 			http.Error(w, `{"message":"not found"}`, http.StatusNotFound)
 			return
@@ -75,7 +90,10 @@ func (f *fake) handler() http.Handler {
 			fmt.Fprintf(w, `<a href="http://%s/kirchenjahr/tag/" data-holiday-date="%s" data-holiday-title="Tag">`, r.Host, time.Now().AddDate(0, 0, d).Format("02.01.2006"))
 		}
 	})
-	return mux
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&f.requests, 1)
+		mux.ServeHTTP(w, r)
+	})
 }
 
 const testAgenda = `{"data":{"items":[
@@ -127,7 +145,7 @@ func TestCreateEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Standort A: Abendgottesdienst", "Freuet euch / Phil 4,4 | 42", "Lied 42 / Strophen 1-3 | Schöpfer der Welt",
+	for _, want := range []string{"Standort A: Abendgottesdienst", "Freuet euch / Philipper 4, 4 | 42", "Lied 42 / Strophen 1-3 | Schöpfer der Welt",
 		"Lesung: Jesaja 60,1-3", "Rückenwind.pptx", "Predigt: Person B", "Fertig: 6 Folien"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("%q missing in:\n%s", want, out)
@@ -142,6 +160,34 @@ func TestCreateEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	if p, err := pptx.Open(data); err != nil || p.SlideCount() != 6 {
+		t.Errorf("presentation: %v", err)
+	}
+}
+
+func TestCreateWithMacroTemplate(t *testing.T) {
+	dir := setup(t, &fake{campusID: 1, group: "Folieneditoren", agenda: testAgenda})
+	if err := os.Remove(filepath.Join(dir, "Vorlage.potx")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "Vorlage.potm"), pptxtest.File(pptxtest.Options{Macros: true, Slides: []string{"Muster"}}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := run(t); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	campus := filepath.Join(dir, "gemeinden", "standorta-1")
+	if _, err := os.Stat(filepath.Join(campus, "vorlage.potm")); err != nil {
+		t.Errorf("copy of the template: %v", err)
+	}
+	files, _ := filepath.Glob(filepath.Join(campus, "foliensaetze", "*.pptx"))
+	if len(files) != 1 {
+		t.Fatalf("files = %v", files)
+	}
+	data, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, err := pptx.Open(data); err != nil || p.Macros || bytes.Contains(data, []byte("vbaProject")) {
 		t.Errorf("presentation: %v", err)
 	}
 }

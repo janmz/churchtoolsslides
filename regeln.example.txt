@@ -1,0 +1,40 @@
+# Neutrales Beispiel fuer eine Gemeinde. Dazu passt die Vorlage example.potx.
+#
+# Jede Regel hat drei Angaben in geraden Anfuehrungszeichen:
+#   "Ablaufposition/Name"  "Folientemplate"  "Inhaltsbeschreibung"
+#
+# Ablaufposition/Name:
+#   VOR / NACH   vor bzw. nach allen Ablaufpunkten
+#   Lied         auch verknuepfte Lieder und Titel mit Gesangbuchnummer
+#   *            beliebiger Ablaufpunkt (Catch-all, darum zuletzt)
+#   Je Ablaufpunkt gilt der erste passende Name; gleiche Namen koennen
+#   mehrfach vorkommen.
+#
+# Folientemplate ist ein Layoutname aus example.potx. "" verwendet das
+# Standardlayout fuer Inhalte.
+#
+# Inhalte koennen kombiniert werden, mit Komma getrennt:
+#   Tagesvers, Lieder, Lied, Kollektelied, Lesung, Predigt, NächsterGoDi,
+#   Geburtstage, Aktivitäten, Titel übernehmen, Statisch-<Template>,
+#   Vorziehen-<Template>, Letzte kopieren, Keine Folie
+
+"VOR"              "Begrüßung"                         "Tagesvers, Lieder"
+"Ankommen"         "Ankommen"                          "Statisch-Ankommen"
+"*lied"            "Lied Gesangbuch"                   "Lied"
+"Kollektelied"     "Lied Gesangbuch Kollekte"          "Kollektelied"
+"Lesung"           "Lesung"                            "Lesung, Vorziehen-Hören"
+"*lesung"          "Lesung"                            "Lesung"
+"Predigt"          "Predigt"                           "Predigt"
+"NACH"             "Nächster Gottesdienst (Freitext)"  "NächsterGoDi"
+"Kinder"           "Verabschiedung Kinder"             "Statisch-Verabschiedung Kinder"
+"Gemeinschaft"     "Zeit der Gemeinschaft"             "Statisch-Zeit der Gemeinschaft"
+"Hinweise"         "Gemeindeveranstaltungen"           "Aktivitäten, Vorziehen-Zeit der Gemeinschaft"
+"Gebet"            "Gebet"                             "Statisch-Gebet"
+"Hören"            "Hören"                             "Statisch-Hören"
+"Fürbitten"        "Fürbitten + Vaterunser"            "Statisch-Fürbitten + Vaterunser"
+"Weitergehen"      "Weitergehn"                        "Statisch-Weitergehn"
+"Segen"            "Segen"                             "Statisch-Segen"
+"Hinweise"         "Vorschau"                          "Letzte kopieren"
+"Hinweise"         "Geburtstage"                       "Geburtstage"
+"Kirchenkaffee"    "Kirchenkaffee"                     "Statisch-Kirchenkaffee"
+"*"                "Informationen"                     "Titel übernehmen"

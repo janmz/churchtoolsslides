@@ -3,6 +3,7 @@ package agenda
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -24,6 +25,8 @@ func TestSongs(t *testing.T) {
 		want              []Song
 	}{
 		{"number first", "Lied: GB 42,1-4 Schöpfer der Welt", "", "", []Song{{"42", "1-4", "Schöpfer der Welt"}}},
+		{"EB like GB", "Lied: EB 42,1-4 Schöpfer der Welt", "", "", []Song{{"42", "1-4", "Schöpfer der Welt"}}},
+		{"EB behind", "Schöpfer der Welt (42 EB)", "", "", []Song{{"42", "", "Schöpfer der Welt"}}},
 		{"mark behind", "Lied 42 GB, 1-3 Schöpfer der Welt", "", "", []Song{{"42", "1-3", "Schöpfer der Welt"}}},
 		{"mark behind, verses without comma", "42 GB 1-3", "", "", []Song{{"42", "1-3", ""}}},
 		{"name first", "Schöpfer der Welt (GB 42)", "", "", []Song{{"42", "", "Schöpfer der Welt"}}},
@@ -42,6 +45,18 @@ func TestSongs(t *testing.T) {
 		{"linked song, number in title", "GB 42", "Str. 1,2", "Schöpfer der Welt", []Song{{"42", "1, 2", "Schöpfer der Welt"}}},
 		{"linked without number", "Rückenwind", "", "Rückenwind", []Song{{"", "", "Rückenwind"}}},
 		{"free song", "Lied: Rückenwind", "Strophe 2", "", []Song{{"", "2", "Rückenwind"}}},
+		{"number in note", "Eröffnungslied: Es ist ein Ros entsprungen", "164, 1 - 3", "", []Song{{"164", "1-3", "Es ist ein Ros entsprungen"}}},
+		{"number in note, hyphen", "Lobpreis-Lied: Ein Licht geht uns auf in der Dunkelheit", "Orgel\n257, 1 - 4", "", []Song{{"257", "1-4", "Ein Licht geht uns auf in der Dunkelheit"}}},
+		{"number in note, verse list", "Lied: Sonne", "42,1+3", "", []Song{{"42", "1, 3", "Sonne"}}},
+		{"number in note, no verses", "Schlusslied: Sonne", "42", "", []Song{{"42", "", "Sonne"}}},
+		{"verses in note", "Lied: Rückenwind", "1-3", "", []Song{{"", "1-3", "Rückenwind"}}},
+		{"number in note, no song title", "Gebet", "164, 1-3", "", []Song{{"", "", "Gebet"}}},
+		{"linked, number in note", "Eröffnungslied: Es ist ein Ros", "164, 1 - 3", "Es ist ein Ros entsprungen", []Song{{"164", "1-3", "Es ist ein Ros entsprungen"}}},
+		{"linked, number in note, plain title", "Lied", "Orgel\n42,1+3", "Schöpfer der Welt", []Song{{"42", "1, 3", "Schöpfer der Welt"}}},
+		{"linked, bare number in note", "Lied", "164", "Es ist ein Ros entsprungen", []Song{{"164", "", "Es ist ein Ros entsprungen"}}},
+		{"linked, verse list in note", "Lied", "1, 3", "Schöpfer der Welt", []Song{{"", "1, 3", "Schöpfer der Welt"}}},
+		{"linked, single verse in note", "Lied", "2", "Schöpfer der Welt", []Song{{"", "2", "Schöpfer der Welt"}}},
+		{"linked, verses in note", "Lied", "1-3", "Schöpfer der Welt", []Song{{"", "1-3", "Schöpfer der Welt"}}},
 		{"other word", "EGB 42 Lied", "", "", []Song{{"", "", "EGB 42 Lied"}}},
 		{"umlaut before mark", "Öffne GB 7 „Tür“", "", "", []Song{{"7", "", "Öffne „Tür“"}}},
 	}
@@ -95,5 +110,128 @@ func TestParseHidesAndNumbers(t *testing.T) {
 	}
 	if songs := items[2].SongbookSongs(); len(songs) != 1 || songs[0].Number != "5" {
 		t.Errorf("songs = %+v", songs)
+	}
+}
+
+func TestWithoutNumbering(t *testing.T) {
+	tests := map[string]string{
+		"3. Eingangslied GB 42,1-3": "Eingangslied GB 42,1-3",
+		"12.  Predigt":              "Predigt",
+		"1. Korinther 13":           "1. Korinther 13",
+		"2. Kor 5,17":               "2. Kor 5,17",
+		"7. Johannes 3,16":          "Johannes 3,16",
+		"3.Lied":                    "3.Lied",
+		"Lesung: 1. Joh 4":          "Lesung: 1. Joh 4",
+		"2026. Jahreslosung":        "2026. Jahreslosung",
+	}
+	for in, want := range tests {
+		if got := withoutNumbering(in); got != want {
+			t.Errorf("withoutNumbering(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestParseRemovesNumbering(t *testing.T) {
+	body := []byte(`{"data":{"items":[{"id":1,"type":"normal","title":"3. Eingangslied GB 42,1-3","note":"Orgel\n  leise"}]}}`)
+	items, err := Parse(body, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := items[0]
+	if item.Title != "Eingangslied GB 42,1-3" || item.Original != "3. Eingangslied GB 42,1-3" {
+		t.Fatalf("title = %q, original = %q", item.Title, item.Original)
+	}
+	if songs := item.SongbookSongs(); len(songs) != 1 || songs[0].Number != "42" || songs[0].Verses != "1-3" {
+		t.Errorf("songs = %+v", songs)
+	}
+	if got, want := item.Exact(), "3. Eingangslied GB 42,1-3 · Bemerkung: Orgel leise"; got != want {
+		t.Errorf("Exact = %q, want %q", got, want)
+	}
+}
+
+func TestSpecialSong(t *testing.T) {
+	for _, tt := range []struct {
+		item Item
+		want string
+	}{
+		{Item{Title: "Lied: - instrumental -"}, "instrumental"},
+		{Item{Title: "Lied: – Klavier –", Note: "Person A"}, "Klavier|Person A"},
+		{Item{Title: "Musik - Orgel"}, "Orgel"},
+		{Item{Title: "Lied: Musikstück", Note: "Chor\n\nBand"}, "Chor|Band"},
+		{Item{Title: "Lied: Musikstück"}, "Musikstück"},
+		{item("Lied:", "", "Rückenwind GB 3"), "Rückenwind"},
+		{Item{Title: "Eingangs-Lied:"}, ""},
+	} {
+		if got := strings.Join(tt.item.SpecialSong(), "|"); got != tt.want {
+			t.Errorf("%q / %q: %q, want %q", tt.item.Title, tt.item.Note, got, tt.want)
+		}
+	}
+}
+
+func TestCollectionSong(t *testing.T) {
+	for _, tt := range []struct {
+		item       Item
+		collection bool
+		want       string // songs: number/verses/name
+	}{
+		{Item{Type: "text", Title: "Lied: Großer Gott GB 331", Note: "Kollekte"}, true, "331//Großer Gott"},
+		{Item{Type: "text", Title: "Kollektenlied: Großer Gott", Note: "331, 1-3"}, true, "331/1-3/Großer Gott"},
+		{Item{Type: "text", Title: "Lied zur Kollekte: Großer Gott", Note: "331, 1-3"}, true, "331/1-3/Großer Gott"},
+		{Item{Type: "text", Title: "Großer Gott GB 331,1-3 (Kollekte)"}, true, "331/1-3/Großer Gott"},
+		{Item{Type: "text", Title: "Kollektenlied GB 331"}, true, "331//"},
+		{Item{Type: "text", Title: "Kollektelied: Rückenwind", Note: "zur Kollekte\nStrophe 2"}, true, "/2/Rückenwind"},
+		{Item{Type: "text", Title: "Großer Gott GB 331 (Gemeinde)"}, false, ""},
+		{Item{Type: "text", Title: "Kollekte", Note: "Kollekte für die Diakonie"}, false, ""},
+		{Item{Type: "text", Title: "Lied: Kollekte im Herzen"}, false, ""},
+	} {
+		if got := tt.item.IsCollectionSong(); got != tt.collection {
+			t.Errorf("%q / %q: IsCollectionSong = %v", tt.item.Title, tt.item.Note, got)
+			continue
+		}
+		if !tt.collection {
+			continue
+		}
+		var songs []string
+		for _, s := range tt.item.CollectionSongs() {
+			songs = append(songs, s.Number+"/"+s.Verses+"/"+s.Name)
+		}
+		if got := strings.Join(songs, "|"); got != tt.want {
+			t.Errorf("%q / %q: %q, want %q", tt.item.Title, tt.item.Note, got, tt.want)
+		}
+	}
+}
+
+func TestIsSong(t *testing.T) {
+	for title, want := range map[string]bool{
+		"Eröffnungslied: Es ist ein Ros entsprungen": true,
+		"Lobpreis-Lied: Ein Licht":                   true,
+		"Lied: Rückenwind":                           true,
+		"Eingangslied GB 42":                         true,
+		"Eröffnungslied":                             false,
+		"Begrüßung: Liedblatt":                       false,
+		"Lesung: Jes 60":                             false,
+		"Lied zur Kollekte: Großer Gott":             true,
+		"Liedblatt: Großer Gott":                     false,
+	} {
+		if got := (Item{Type: "text", Title: title}).IsSong(); got != want {
+			t.Errorf("IsSong(%q) = %v", title, got)
+		}
+	}
+}
+
+func TestPassage(t *testing.T) {
+	for _, c := range []struct {
+		title, note, want string
+		ok                bool
+	}{
+		{"Predigt zur Jahreslosung Jeremia 41,10", "", "Jeremia 41, 10", true},
+		{"Predigt", "Text: 1. Kor 13,4-7", "1. Korinther 13, 4-7", true},
+		{"Predigt", "Losung 2027 zu 41,10", "", false},
+		{"Predigt zu Psalm 23", "", "", false}, // whole chapters are not enough
+	} {
+		got, ok := item(c.title, c.note, "").Passage()
+		if got != c.want || ok != c.ok {
+			t.Errorf("Passage(%q, %q) = %q, %v; want %q, %v", c.title, c.note, got, ok, c.want, c.ok)
+		}
 	}
 }

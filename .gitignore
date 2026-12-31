@@ -6,11 +6,15 @@ config.json
 # Working data of the congregations (templates, rules, songs, presentations)
 /gemeinden/
 
-# PowerPoint template of the congregation (contains names of its authors)
-/assets/*.potx
+# PowerPoint files may contain personal data, logos, or document metadata
+*.pptx
+*.potm
+*.potx
+!/example.potx
 
 # Build output
 *.exe
+*.exe~
 *.syso
 /resources.rc
 /resources.manifest

@@ -43,6 +43,7 @@ go vet ./...
 if command -v node >/dev/null; then
   node --check internal/webui/static/app.js
   node --check internal/webui/static/rules.js
+  node --check internal/webui/static/debug.js
 fi
 if [ "${SKIP_STATICCHECK:-}" != "1" ]; then
   go run "honnef.co/go/tools/cmd/staticcheck@${STATICCHECK_VERSION}" ./...

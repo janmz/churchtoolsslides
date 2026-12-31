@@ -9,12 +9,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/janmz/churchtools-utilities/iolimit"
 	"github.com/janmz/churchtools-utilities/textnorm"
@@ -29,6 +35,7 @@ const (
 	settingsFile = "einstellungen.json"
 	songsDir     = "lieder"
 	decksDir     = "foliensaetze"
+	sermonsDir   = "predigten"
 
 	maxTemplateBytes = 200 << 20
 	maxRulesBytes    = 1 << 20
@@ -49,6 +56,31 @@ type Settings struct {
 	// Template is a file in the campus directory or an absolute path.
 	Template string `json:"template"`
 	Rules    string `json:"rules"`
+	// SongsDir holds the song slides: a directory in the campus directory or
+	// an absolute path; "" = "lieder" in the campus directory.
+	SongsDir string `json:"songs_dir"`
+	// BirthdayGroup is the ChurchTools group of the persons who agreed to the
+	// publication of their birthday; "" = the person field decides.
+	BirthdayGroup string `json:"birthday_group"`
+	// BirthdaysWithoutConsent: without BirthdayGroup the person field is not
+	// checked, birthdays of persons who said no are shown, too.
+	BirthdaysWithoutConsent bool `json:"birthdays_without_consent"`
+	// PastorGroup is the ChurchTools group of the pastors whose absences are
+	// shown; "" = none.
+	PastorGroup string `json:"pastor_group"`
+	// GroupCalendars are shown even if ChurchTools does not confirm that all
+	// members can see them.
+	GroupCalendars []string `json:"group_calendars"`
+	// NewsTitle and BirthdayPostTitle are the titles of the posts of the
+	// campus with events and birthdays, "*" for any text; "" = the default
+	// (also in settings written before).
+	NewsTitle         string `json:"news_title"`
+	BirthdayPostTitle string `json:"birthday_post_title"`
+	// ImageModel and ImagePrompt create the picture of a sermon with ComfyUI;
+	// "" = the default. In the prompt <bibelstelle>, <titel> and <bibeltext>
+	// are replaced.
+	ImageModel  string `json:"image_model"`
+	ImagePrompt string `json:"image_prompt"`
 	// KeepMonths: presentations unchanged for longer are deleted.
 	KeepMonths int `json:"keep_months"`
 }
@@ -57,13 +89,78 @@ type Settings struct {
 func DefaultSettings(id int, name string) Settings {
 	return Settings{
 		CampusID: id, CampusName: name,
-		EditorGroup:     "Folieneditoren",
-		ServiceNames:    []string{"Gottesdienst", "Godi"},
-		PreacherService: "Predigt",
-		Template:        "vorlage.potx",
-		Rules:           "regeln.txt",
-		KeepMonths:      6,
+		EditorGroup:       "Folieneditoren",
+		ServiceNames:      []string{"Gottesdienst", "Godi"},
+		PreacherService:   "Predigt",
+		Template:          "vorlage.potx",
+		Rules:             "regeln.txt",
+		GroupCalendars:    []string{},
+		NewsTitle:         DefaultNewsTitle,
+		BirthdayPostTitle: DefaultBirthdayPostTitle,
+		ImageModel:        DefaultImageModel,
+		ImagePrompt:       DefaultImagePrompt,
+		KeepMonths:        6,
 	}
+}
+
+// Default titles of the posts with events and birthdays.
+const (
+	DefaultNewsTitle         = "Gemeinde-News *"
+	DefaultBirthdayPostTitle = "Geburtstagskinder*"
+)
+
+// PostTitles returns the title patterns of the posts with events and
+// birthdays, with the defaults for empty ones.
+func (s Settings) PostTitles() (newsTitle, birthdayTitle string) {
+	newsTitle, birthdayTitle = strings.TrimSpace(s.NewsTitle), strings.TrimSpace(s.BirthdayPostTitle)
+	if newsTitle == "" {
+		newsTitle = DefaultNewsTitle
+	}
+	if birthdayTitle == "" {
+		birthdayTitle = DefaultBirthdayPostTitle
+	}
+	return newsTitle, birthdayTitle
+}
+
+// Defaults for the picture of a sermon.
+const (
+	DefaultImageModel  = "flux1-dev-fp8.safetensors"
+	DefaultImagePrompt = "Erstelle ein Bild als Hintergrundfolie für eine Predigt zu <bibelstelle>. Das Format ist 16:9 und der normale Folienhintergrund ist Weiß. Auf dem Bild soll kein Text zu sehen sein. Wenn sinnvoll eine zeitgenössische, fotorealistische Darstellung der Kernszene oder Kernaussage."
+)
+
+// ImageSettings returns model and prompt for the picture of a sermon, with
+// the defaults for empty ones.
+func (s Settings) ImageSettings() (model, prompt string) {
+	model, prompt = strings.TrimSpace(s.ImageModel), strings.TrimSpace(s.ImagePrompt)
+	if model == "" {
+		model = DefaultImageModel
+	}
+	if prompt == "" {
+		prompt = DefaultImagePrompt
+	}
+	return model, prompt
+}
+
+// Limits of the image settings.
+const (
+	maxModelLength  = 200
+	maxPromptLength = 4000
+)
+
+// SetImage changes model and prompt for the pictures ("" = default).
+func (c *Campus) SetImage(model, prompt string) error {
+	model, prompt = strings.TrimSpace(model), strings.TrimSpace(prompt)
+	if len(model) > maxModelLength || strings.ContainsFunc(model, unicode.IsControl) {
+		return fmt.Errorf("der Name des Modells darf höchstens %d Zeichen ohne Steuerzeichen haben", maxModelLength)
+	}
+	if utf8.RuneCountInString(prompt) > maxPromptLength {
+		return fmt.Errorf("der Prompt darf höchstens %d Zeichen haben", maxPromptLength)
+	}
+	if err := c.replaceSettings(map[string]any{"image_model": model, "image_prompt": prompt}); err != nil {
+		return err
+	}
+	c.Settings.ImageModel, c.Settings.ImagePrompt = model, prompt
+	return nil
 }
 
 // Campus is the directory of one campus.
@@ -118,6 +215,9 @@ func (s Settings) validate() error {
 	}
 	if !filepath.IsLocal(s.Rules) {
 		return errors.New("rules muss eine Datei im Ordner der Gemeinde sein")
+	}
+	if s.SongsDir != "" && (!filepath.IsLocal(s.SongsDir) && !filepath.IsAbs(s.SongsDir) || winpath.IsDevice(s.SongsDir)) {
+		return errors.New("songs_dir muss ein Ordner im Ordner der Gemeinde oder ein vollständiger Pfad sein")
 	}
 	for _, name := range s.ServiceNames {
 		if textnorm.FoldAlnum(name) != "" {
@@ -187,7 +287,78 @@ func (c *Campus) SetTemplate(path string) error {
 	if err := settings.validate(); err != nil {
 		return err
 	}
-	// Others may have changed the file in the meantime: replace only this value.
+	if err := c.replaceSettings(map[string]any{"template": settings.Template}); err != nil {
+		return err
+	}
+	c.Settings = settings
+	return nil
+}
+
+// SetSongsDir changes the directory with the song slides for everybody who
+// uses this campus; "" = the default. Like SetTemplate, a directory inside the
+// campus directory is stored relative to it.
+func (c *Campus) SetSongsDir(path string) error {
+	if path != "" {
+		if !filepath.IsAbs(path) {
+			return fmt.Errorf("%q ist kein vollständiger Pfad", path)
+		}
+		path = filepath.Clean(path)
+		if dir, err := filepath.Abs(c.Dir); err == nil {
+			if rel, err := filepath.Rel(dir, path); err == nil && filepath.IsLocal(rel) {
+				path = rel
+			}
+		}
+	}
+	settings := c.Settings
+	settings.SongsDir = path
+	if err := settings.validate(); err != nil {
+		return err
+	}
+	if err := c.replaceSettings(map[string]any{"songs_dir": path}); err != nil {
+		return err
+	}
+	c.Settings.SongsDir = path
+	return nil
+}
+
+// Sources are the settings that say where birthdays and activities come
+// from.
+type Sources struct {
+	BirthdayGroup, PastorGroup   string
+	WithoutConsent               bool
+	GroupCalendars               []string
+	NewsTitle, BirthdayPostTitle string // "" = default
+}
+
+// maxTitleLength limits a title pattern of a post.
+const maxTitleLength = 200
+
+// SetSources changes where birthdays and activities come from.
+func (c *Campus) SetSources(src Sources) error {
+	if src.GroupCalendars == nil {
+		src.GroupCalendars = []string{}
+	}
+	src.NewsTitle, src.BirthdayPostTitle = strings.TrimSpace(src.NewsTitle), strings.TrimSpace(src.BirthdayPostTitle)
+	for _, title := range []string{src.NewsTitle, src.BirthdayPostTitle} {
+		if len(title) > maxTitleLength || strings.ContainsFunc(title, unicode.IsControl) {
+			return fmt.Errorf("der Titel eines Beitrags darf höchstens %d Zeichen ohne Steuerzeichen haben", maxTitleLength)
+		}
+	}
+	if err := c.replaceSettings(map[string]any{
+		"birthday_group": src.BirthdayGroup, "pastor_group": src.PastorGroup, "birthdays_without_consent": src.WithoutConsent,
+		"group_calendars": src.GroupCalendars, "news_title": src.NewsTitle, "birthday_post_title": src.BirthdayPostTitle,
+	}); err != nil {
+		return err
+	}
+	c.Settings.BirthdayGroup, c.Settings.PastorGroup, c.Settings.GroupCalendars = src.BirthdayGroup, src.PastorGroup, src.GroupCalendars
+	c.Settings.BirthdaysWithoutConsent = src.WithoutConsent
+	c.Settings.NewsTitle, c.Settings.BirthdayPostTitle = src.NewsTitle, src.BirthdayPostTitle
+	return nil
+}
+
+// replaceSettings writes single values. Others may have changed the file in
+// the meantime, so all other values are kept as they are there.
+func (c *Campus) replaceSettings(changes map[string]any) error {
 	current, err := iolimit.ReadFile(c.settingsPath(), iolimit.MaxConfigBytes)
 	if err != nil {
 		return err
@@ -196,17 +367,12 @@ func (c *Campus) SetTemplate(path string) error {
 	if err := json.Unmarshal(current, &values); err != nil {
 		return fmt.Errorf("%s ist fehlerhaft: %w", c.settingsPath(), err)
 	}
-	values["template"] = settings.Template
+	maps.Copy(values, changes)
 	data, err := json.MarshalIndent(values, "", "  ")
 	if err != nil {
 		return err
 	}
-	data = append(data, '\n')
-	if err := replaceFile(c.settingsPath(), data); err != nil {
-		return err
-	}
-	c.Settings = settings
-	return nil
+	return replaceFile(c.settingsPath(), append(data, '\n'))
 }
 
 // writeTemp writes content to a new file next to path and returns its name.
@@ -279,7 +445,15 @@ func (c *Campus) TemplatePath() string {
 func (c *Campus) RulesPath() string { return filepath.Join(c.Dir, c.Settings.Rules) }
 
 // SongsDir returns the directory with song slides.
-func (c *Campus) SongsDir() string { return filepath.Join(c.Dir, songsDir) }
+func (c *Campus) SongsDir() string {
+	switch {
+	case c.Settings.SongsDir == "":
+		return filepath.Join(c.Dir, songsDir)
+	case filepath.IsAbs(c.Settings.SongsDir):
+		return c.Settings.SongsDir
+	}
+	return filepath.Join(c.Dir, c.Settings.SongsDir)
+}
 
 // DecksDir returns the directory with the created presentations.
 func (c *Campus) DecksDir() string { return filepath.Join(c.Dir, decksDir) }
@@ -288,16 +462,41 @@ func (c *Campus) DecksDir() string { return filepath.Join(c.Dir, decksDir) }
 func (c *Campus) ReadTemplate() ([]byte, error) { return ReadTemplateFile(c.TemplatePath()) }
 
 // ReadTemplateFile reads a template with a size limit.
+//
+// The last file read is kept while its size and modification time stay the
+// same: on a network drive reading takes seconds, and every preview needs it.
 func ReadTemplateFile(path string) ([]byte, error) {
 	if winpath.IsDevice(path) {
 		return nil, fmt.Errorf("%s ist keine Datei", path)
 	}
-	if info, err := os.Stat(path); err != nil {
+	info, err := os.Stat(path)
+	if err != nil {
 		return nil, err
-	} else if !info.Mode().IsRegular() {
+	}
+	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s ist keine Datei", path)
 	}
-	return iolimit.ReadFile(path, maxTemplateBytes)
+	lastTemplate.mu.Lock()
+	defer lastTemplate.mu.Unlock()
+	t := &lastTemplate
+	if t.data != nil && t.path == path && t.size == info.Size() && t.modified.Equal(info.ModTime()) {
+		return slices.Clone(t.data), nil
+	}
+	data, err := iolimit.ReadFile(path, maxTemplateBytes)
+	if err != nil {
+		return nil, err
+	}
+	t.path, t.size, t.modified, t.data = path, info.Size(), info.ModTime(), data
+	return slices.Clone(data), nil
+}
+
+// lastTemplate is the template read last (see ReadTemplateFile).
+var lastTemplate struct {
+	mu       sync.Mutex
+	path     string
+	size     int64
+	modified time.Time
+	data     []byte
 }
 
 // ReadRules reads and parses the rule file.
@@ -342,61 +541,154 @@ func (c *Campus) EditRules(version string, edit func(old []byte) ([]byte, error)
 	return replaceFile(c.RulesPath(), data)
 }
 
-// FindSong returns the presentation in the song directory whose file name is
-// the song name (case, spaces and punctuation do not matter).
-func (c *Campus) FindSong(name string) (string, error) {
-	key := textnorm.FoldAlnum(name)
-	if key == "" {
-		return "", nil
+// Limits for the song directory, which may be large and on a network drive.
+const (
+	maxSongDepth   = 3     // subdirectories below the song directory
+	maxSongEntries = 20000 // files and directories looked at
+	maxSongChoices = 20
+)
+
+// SongFiles lists the presentations (.pptx) in the song directory and its
+// subdirectories. A missing directory has none.
+func (c *Campus) SongFiles() ([]string, error) {
+	root := c.SongsDir()
+	if _, err := os.Stat(root); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
 	}
-	entries, err := os.ReadDir(c.SongsDir())
-	if errors.Is(err, os.ErrNotExist) {
-		return "", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	for _, e := range entries {
-		ext := filepath.Ext(e.Name())
-		if !e.IsDir() && strings.EqualFold(ext, ".pptx") && textnorm.FoldAlnum(strings.TrimSuffix(e.Name(), ext)) == key {
-			return filepath.Join(c.SongsDir(), e.Name()), nil
+	var files []string
+	seen := 0
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if path == root {
+				return err
+			}
+			return nil // an unreadable subdirectory
 		}
-	}
-	return "", nil
+		if seen++; seen > maxSongEntries {
+			return fs.SkipAll
+		}
+		name := d.Name()
+		if path != root && (strings.HasPrefix(name, ".") || strings.HasPrefix(name, "~$")) {
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
+			if rel, err := filepath.Rel(root, path); err == nil && rel != "." && strings.Count(rel, string(filepath.Separator)) >= maxSongDepth {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if d.Type().IsRegular() && strings.EqualFold(filepath.Ext(name), ".pptx") {
+			files = append(files, path)
+		}
+		return nil
+	})
+	return files, err
 }
 
-// deckName is the file name pattern of created presentations. Only files with
-// such a name are ever deleted.
-var deckName = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}_\d{4}_[a-z0-9]+(?:_\d+)?\.pptx$`)
+// SongMatches are the song files for a song name.
+type SongMatches struct {
+	// Exact is the only file whose name is the song name (case and spaces
+	// aside); "" when there is none or more than one.
+	Exact string
+	// Similar are the other files whose name contains the song name or is
+	// contained in it (punctuation aside), and several exact ones.
+	Similar []string
+}
+
+// MatchSongs finds the files for a song name among files (from SongFiles).
+func MatchSongs(files []string, name string) SongMatches {
+	plain := func(s string) string { return strings.ToLower(strings.Join(strings.Fields(s), " ")) }
+	want, key := plain(name), textnorm.FoldAlnum(name)
+	if key == "" {
+		return SongMatches{}
+	}
+	var exact, similar []string
+	for _, file := range files {
+		base := strings.TrimSuffix(filepath.Base(file), filepath.Ext(file))
+		fold := textnorm.FoldAlnum(base)
+		switch {
+		case plain(base) == want:
+			exact = append(exact, file)
+		case fold == key, len(key) >= 4 && strings.Contains(fold, key), len(fold) >= 4 && strings.Contains(key, fold):
+			similar = append(similar, file)
+		}
+	}
+	m := SongMatches{Similar: similar}
+	if len(exact) == 1 {
+		m.Exact = exact[0]
+	} else {
+		m.Similar = append(exact, similar...)
+	}
+	sort.SliceStable(m.Similar, func(i, j int) bool { return len(m.Similar[i]) < len(m.Similar[j]) })
+	if len(m.Similar) > maxSongChoices {
+		m.Similar = m.Similar[:maxSongChoices]
+	}
+	return m
+}
+
+// deckName is the file name pattern of created presentations: "2026-12-31
+// Gottesdienst.pptx", earlier versions "2026-12-31 Gottesdienst 1.bak.pptx"
+// and the names of versions up to 1.1.0.18 ("2026-12-31_1030_godi.pptx").
+// Only files with such a name are ever deleted.
+var deckName = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}(?: Gottesdienst(?: \d+\.bak)?|_\d{4}_[a-z0-9]+(?:_\d+)?)\.pptx$`)
+
+// backupName marks an earlier version of a presentation.
+var backupName = regexp.MustCompile(`(?i) \d+\.bak\.pptx$`)
+
+// IsBackup reports whether a stored presentation is an earlier version.
+func IsBackup(path string) bool { return backupName.MatchString(filepath.Base(path)) }
+
+// DeckName is the file name of the presentation of a service.
+func DeckName(start time.Time) string { return start.Format("2006-01-02") + " Gottesdienst.pptx" }
 
 // SaveDeck stores a presentation in the directory of the campus.
-func (c *Campus) SaveDeck(start time.Time, name string, data []byte) (string, error) {
+func (c *Campus) SaveDeck(start time.Time, data []byte) (path, backup string, err error) {
 	if err := os.MkdirAll(c.DecksDir(), 0o750); err != nil {
-		return "", err
+		return "", "", err
 	}
-	return SaveDeckIn(c.DecksDir(), start, name, data)
+	return SaveDeckIn(c.DecksDir(), start, data)
 }
 
-// SaveDeckIn stores a presentation in an existing directory. Earlier versions,
-// which may have been edited by hand, are kept; the new one gets a number.
-func SaveDeckIn(dir string, start time.Time, name string, data []byte) (string, error) {
-	slug := textnorm.FoldAlnum(name)
-	if slug == "" {
-		slug = "gottesdienst"
-	}
-	base := fmt.Sprintf("%s_%.60s", start.Format("2006-01-02_1504"), slug)
-	for n := 1; ; n++ {
-		file := base + ".pptx"
-		if n > 1 {
-			file = fmt.Sprintf("%s_%d.pptx", base, n)
-		}
-		path := filepath.Join(dir, file)
+// SaveDeckIn stores a presentation as "yyyy-mm-dd Gottesdienst.pptx" in an
+// existing directory. An earlier version, which may have been edited by hand,
+// becomes "yyyy-mm-dd Gottesdienst <n>.bak.pptx" with the first free n; its
+// name is returned as backup ("" = there was none).
+func SaveDeckIn(dir string, start time.Time, data []byte) (path, backup string, err error) {
+	path = filepath.Join(dir, DeckName(start))
+	base := strings.TrimSuffix(DeckName(start), ".pptx")
+	// Somebody else may save the same service meanwhile: try again.
+	for range 5 {
 		err := writeNew(path, data)
-		if errors.Is(err, os.ErrExist) {
+		if !errors.Is(err, os.ErrExist) {
+			return path, backup, err
+		}
+		if backup, err = moveToBackup(dir, base, path); err != nil {
+			return "", "", err
+		}
+	}
+	return "", "", fmt.Errorf("%s wird gerade von jemand anderem gespeichert", path)
+}
+
+// moveToBackup renames a presentation to the first free backup name.
+func moveToBackup(dir, base, path string) (string, error) {
+	for n := 1; n <= 9999; n++ {
+		backup := filepath.Join(dir, fmt.Sprintf("%s %d.bak.pptx", base, n))
+		_, err := os.Lstat(backup)
+		if err == nil {
 			continue
 		}
-		return path, err
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		if err := os.Rename(path, backup); err != nil {
+			return "", fmt.Errorf("%s lässt sich nicht in %s umbenennen (in PowerPoint geöffnet?): %w", filepath.Base(path), filepath.Base(backup), err)
+		}
+		return backup, nil
 	}
+	return "", fmt.Errorf("zu viele frühere Fassungen von %s", filepath.Base(path))
 }
 
 // IsDecksDir reports whether dir is the presentation directory of any campus,
@@ -421,7 +713,24 @@ type Deck struct {
 
 // Decks lists the stored presentations, latest service first.
 func (c *Campus) Decks() ([]Deck, error) {
-	entries, err := os.ReadDir(c.DecksDir())
+	decks, err := listDecks(c.DecksDir(), deckName)
+	for i := range decks {
+		decks[i].Expires = expiry(filepath.Base(decks[i].Path), decks[i].Modified, c.Settings.KeepMonths)
+	}
+	return decks, err
+}
+
+// datedName matches presentations whose name begins with the service date,
+// whoever made them ("2026-10-18 Gottesdienst-v2.pptx").
+var datedName = regexp.MustCompile(`(?i)^\d{4}-\d{2}-\d{2}.*\.pptx$`)
+
+// DatedDecks lists the presentations in another directory (such as the
+// personal output directory) whose name begins with a date, latest first;
+// Expires stays empty. A missing directory has none.
+func DatedDecks(dir string) ([]Deck, error) { return listDecks(dir, datedName) }
+
+func listDecks(dir string, name *regexp.Regexp) ([]Deck, error) {
+	entries, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -430,17 +739,14 @@ func (c *Campus) Decks() ([]Deck, error) {
 	}
 	var decks []Deck
 	for _, e := range entries {
-		if !e.Type().IsRegular() || !deckName.MatchString(e.Name()) {
+		if !e.Type().IsRegular() || !name.MatchString(e.Name()) {
 			continue
 		}
 		info, err := e.Info()
 		if err != nil {
 			continue // deleted in the meantime
 		}
-		decks = append(decks, Deck{
-			Path: filepath.Join(c.DecksDir(), e.Name()), Modified: info.ModTime(),
-			Expires: expiry(e.Name(), info.ModTime(), c.Settings.KeepMonths),
-		})
+		decks = append(decks, Deck{Path: filepath.Join(dir, e.Name()), Modified: info.ModTime()})
 	}
 	sort.Slice(decks, func(i, j int) bool { return decks[i].Path > decks[j].Path })
 	return decks, nil
@@ -487,5 +793,6 @@ func (c *Campus) RemoveExpired(now time.Time) ([]string, error) {
 		}
 		removed = append(removed, filepath.Base(d.Path))
 	}
-	return removed, errors.Join(errs...)
+	sermons, err := c.removeExpiredSermons(now)
+	return append(removed, sermons...), errors.Join(append(errs, err)...)
 }

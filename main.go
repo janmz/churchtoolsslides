@@ -10,9 +10,10 @@ package main
  *
  * Author: Jan Neuhaus, VAYA Consulting, https://vaya-consulting.de/development
  *
- * Version: 1.1.0.9 (in version.go zu ändern)
+ * Version: 1.2.0.32 (in version.go zu ändern)
  *
  * ChangeLog:
+ * 31.12.26	1.2.0	Features: Liest nun Beiträge und Event-Informationen, korrigiert Schreibweisen und Layout, erlaubt Optionen für die Predigtfolie inkl. Bild, ...
  * 20.12.26	1.1.0	Feature: Oberfläche im Browser mit Regel-Editor
  * 19.12.26	1.0.0	Initial release
  * 19.12.26	0.1.1	Security: audit fixes (imported slides, deletion of old presentations, redirects)

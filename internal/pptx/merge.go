@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -26,29 +27,71 @@ func (p *Package) Append(src *Package) (int, error) {
 	if len(slides) == 0 {
 		return 0, errors.New("die Präsentation enthält keine Folien")
 	}
+	return len(slides), p.appendSlides(src, slides)
+}
+
+// AppendSlide adds one slide of src (0 = first), like Append.
+func (p *Package) AppendSlide(src *Package, index int) error {
+	slides := src.slideParts()
+	if index < 0 || index >= len(slides) {
+		return fmt.Errorf("die Präsentation hat keine %d. Folie", index+1)
+	}
+	return p.appendSlides(src, slides[index:index+1])
+}
+
+// errOutline refuses packages read with OpenOutline where all parts are needed.
+var errOutline = errors.New("präsentation nur teilweise gelesen")
+
+func (p *Package) appendSlides(src *Package, slides []string) error {
+	if src.outline || p.outline {
+		return errOutline
+	}
 	for _, slide := range slides {
 		if _, ok := src.parts[slide]; !ok {
-			return 0, fmt.Errorf("folie %s fehlt in der Datei", slide)
+			return fmt.Errorf("folie %s fehlt in der Datei", slide)
 		}
 	}
-	if err := src.CheckImport(); err != nil {
-		return 0, err
+	if err := src.checkImport(slides); err != nil {
+		return err
 	}
 	if err := p.prepareImport(); err != nil {
-		return 0, err
+		return err
 	}
 	im := &importer{dst: p, src: src, done: map[string]string{}}
 	if err := im.matchMasters(); err != nil {
-		return 0, err
+		return err
 	}
 	for _, slide := range slides {
 		part, err := im.copy(slide)
 		if err != nil {
-			return 0, err
+			return err
 		}
 		p.appendSlidePart(part)
 	}
-	return len(slides), im.registerMasters()
+	return im.registerMasters()
+}
+
+// SlideLayouts returns the layout name of each slide, "" when unknown.
+func (p *Package) SlideLayouts() []string {
+	names := map[string]string{}
+	for _, l := range p.layouts {
+		names[l.part] = l.Name
+	}
+	slides := p.slideParts()
+	result := make([]string, len(slides))
+	for i, slide := range slides {
+		rels, err := p.readRels(slide)
+		if err != nil {
+			continue
+		}
+		for _, r := range rels {
+			if r.Type == relLayout && !r.External {
+				result[i] = names[resolveTarget(slide, r.Target)]
+				break
+			}
+		}
+	}
+	return result
 }
 
 // importable lists the relationship types (last path element) that may be
@@ -68,9 +111,21 @@ func skipped(r relationship) bool {
 // CheckImport reports whether the slides can be appended to another
 // presentation. Links to other files are refused, because PowerPoint would
 // contact their server; links to web pages are only followed on a click.
-func (p *Package) CheckImport() error {
+func (p *Package) CheckImport() error { return p.checkImport(p.slideParts()) }
+
+// CheckSlideImport is CheckImport for one slide (0 = first) and the parts it
+// uses, so that another slide of the file does not matter.
+func (p *Package) CheckSlideImport(index int) error {
+	slides := p.slideParts()
+	if index < 0 || index >= len(slides) {
+		return fmt.Errorf("die Präsentation hat keine %d. Folie", index+1)
+	}
+	return p.checkImport(slides[index : index+1])
+}
+
+func (p *Package) checkImport(slides []string) error {
 	seen := map[string]bool{}
-	queue := p.slideParts()
+	queue := slices.Clone(slides)
 	for len(queue) > 0 {
 		part := queue[0]
 		queue = queue[1:]

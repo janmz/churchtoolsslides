@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="style.css">
 <script src="app.js" defer></script>
 <script src="rules.js" defer></script>
+<script src="debug.js" defer></script>
 </head>
 <body>
 <header>
@@ -55,38 +56,91 @@
   </section>
 
   <section id="jobCard" hidden>
-    <h2>Foliensatz erstellen</h2>
+    <h2>Foliensatz</h2>
     <p id="servicesError" class="message error" hidden></p>
     <div class="row">
-      <label class="grow">Gottesdienst<select id="service"></select></label>
-      <label>Termine ab<input id="from" type="date"></label>
+      <label class="grow" id="serviceBox">Gottesdienst<select id="service"></select></label>
     </div>
     <p id="noServices" class="hint" hidden></p>
-    <div class="buttons">
-      <button id="create" class="primary">Foliensatz erstellen</button>
-      <button id="preview">Vorschau</button>
+    <div id="flow" class="flow">
+      <strong id="flowStatus" class="flow-status" hidden></strong>
+      <div class="buttons">
+        <button id="preview" class="primary">Vorschau erstellen</button>
+        <button id="create" class="primary" hidden>Folien erzeugen</button>
+        <button id="openDebug" class="wide-only" hidden>Regeln debuggen</button>
+        <button id="editRules">Regeln editieren</button>
+        <button id="openSettings">Einstellungen</button>
+      </div>
     </div>
     <div id="result" tabindex="-1" hidden>
+      <div id="progress" class="progress" role="status" hidden><span class="spinner" aria-hidden="true"></span><span id="progressText"></span></div>
+      <ul id="createLog" class="create-log" hidden></ul>
       <div id="saved" class="message success" hidden></div>
       <div id="warningBox" class="message warning" hidden><strong>Bitte prüfen</strong><ul id="warnings"></ul></div>
-      <label id="dayBox" hidden>Tag im Kirchenjahr (für den Wochenspruch)<select id="day"></select></label>
-      <div id="songBox" hidden>
-        <h3>Lieder ohne Gesangbuchnummer</h3>
-        <ul id="songs" class="list"></ul>
+      <div id="previewBody">
+        <label id="dayBox" hidden>Tag im Kirchenjahr (für den Wochenspruch)<select id="day"></select></label>
+        <div id="songBox" hidden>
+          <h3>Lieder ohne Gesangbuchnummer</h3>
+          <ul id="songs" class="list"></ul>
+        </div>
+        <div id="listBox" hidden>
+          <h3>Geburtstage, Aktivitäten und Vorschau</h3>
+          <p class="hint">Einträge aus ChurchTools und den Beiträgen der Gemeinde. Was nicht in allen Quellen steht, ist hervorgehoben und nicht angehakt.</p>
+          <div id="lists"></div>
+        </div>
+        <div id="sermonBox" hidden>
+          <h3>Predigt</h3>
+          <p id="sermonInfo" class="hint"></p>
+          <fieldset id="sermonModes" class="sermon-modes"><legend>Folie zur Predigt</legend></fieldset>
+          <div id="sermonTexts" hidden>
+            <div class="field">
+              <label for="germanText">Predigttext <span id="germanName"></span></label>
+              <a id="germanLink" target="_blank" rel="noopener noreferrer">Bibelstelle bei bibleserver.com öffnen</a>
+              <textarea id="germanText" rows="6" maxlength="20000"></textarea>
+            </div>
+            <div class="field" id="englishBox">
+              <label for="englishText">Englischer Text <span id="englishName"></span></label>
+              <a id="englishLink" target="_blank" rel="noopener noreferrer">Bibelstelle bei bibleserver.com öffnen</a>
+              <textarea id="englishText" rows="6" maxlength="20000" lang="en"></textarea>
+            </div>
+            <p class="hint">Den Text auf bibleserver.com markieren, kopieren und hier einfügen; Überschriften und Fußnoten bitte entfernen. An den Versnummern wird der Text auf mehrere Folien verteilt, auf den Folien stehen sie nicht. Die Texte werden für diesen Gottesdienst gespeichert.</p>
+            <div class="buttons"><button id="useTexts">Texte übernehmen</button></div>
+          </div>
+          <div id="sermonPicture" hidden>
+            <p id="comfyError" class="message warning" hidden></p>
+            <img id="pictureImg" class="sermon-picture" alt="Bild zur Predigt" hidden>
+            <p id="promptText" class="hint"></p>
+            <div class="buttons"><button id="paint">Bild erzeugen</button></div>
+          </div>
+        </div>
+        <h3>Folien</h3>
+        <label class="choice"><input type="checkbox" id="showAgenda"> Texte aus dem Ablauf zeigen</label>
+        <ol id="steps"></ol>
+        <div class="buttons">
+          <button data-click="create" class="primary">Folien erzeugen</button>
+          <button data-click="openDebug" class="wide-only">Regeln debuggen</button>
+          <button data-click="editRules">Regeln editieren</button>
+        </div>
       </div>
-      <h3>Folien</h3>
-      <ol id="steps"></ol>
     </div>
   </section>
 
+  <div id="backBar" class="back-bar" hidden>
+    <button id="back">← Zurück zum Foliensatz</button>
+  </div>
+
   <section id="rulesCard" hidden>
     <h2>Regeln</h2>
-    <p class="hint">Die Regeln legen fest, welche Folien aus welchem Ablaufpunkt entstehen. Sie gelten für die ganze Gemeinde.</p>
-    <button id="openRules">Regeln bearbeiten</button>
+    <p class="hint">Die Regeln legen fest, welche Folien aus welchem Ablaufpunkt entstehen. Sie gelten für die ganze Gemeinde. Gespeicherte Änderungen gelten sofort auch für eine offene Vorschau.</p>
+    <div class="buttons">
+      <button id="openRules">Regeln bearbeiten</button>
+    </div>
+    <p class="hint wide-only">„Regeln debuggen“ im Foliensatz zeigt den Ablauf des gewählten Gottesdienstes neben den Regeln, die für jeden Punkt gelten. Dort lassen sich die Regeln auch bearbeiten.</p>
+    <p class="hint narrow-only">Das Debuggen der Regeln gibt es nur auf einem breiten Bildschirm.</p>
     <div id="ruleEditor" hidden>
       <p class="hint">Für jeden Ablaufpunkt gilt die erste passende Ablaufposition von oben. Mehrere Regeln mit derselben Ablaufposition gelten alle, in dieser Reihenfolge. Ein Name passt, wenn er als Wort im Titel vorkommt.</p>
       <p id="ruleNote" class="message warning" hidden></p>
-      <ol id="rules"></ol>
+      <ol id="rules" class="rule-list"></ol>
       <button id="addRule">Regel hinzufügen</button>
       <p id="ruleError" class="message error" role="alert" hidden></p>
       <div class="buttons">
@@ -95,6 +149,40 @@
       </div>
       <p id="ruleFile" class="hint"></p>
     </div>
+  </section>
+
+  <section id="sourcesCard" hidden>
+    <h2>Geburtstage und Aktivitäten</h2>
+    <p class="hint">Diese Angaben gelten für die ganze Gemeinde. Die Folien entstehen, wenn eine Regel den Inhalt „Geburtstage“ oder „Aktivitäten“ hat.</p>
+    <form id="sourcesForm">
+      <p id="groupsError" class="message error" hidden></p>
+      <label>ChurchTools-Gruppe der Personen, die der Veröffentlichung ihres Geburtstags zugestimmt haben<select name="birthdayGroup"></select></label>
+      <p class="hint">Mit Gruppe erscheinen nur ihre aktiven Mitglieder aus dieser Gemeinde. Ohne Gruppe erscheinen alle Personen der Gemeinde und die Mitglieder der Pfarrer-Gruppe, bei denen in ChurchTools „Geburtsdatum veröffentlichen“ auf Ja steht.</p>
+      <label class="choice"><input type="checkbox" name="withoutConsent"> Auch Geburtstage zeigen, bei denen „Geburtsdatum veröffentlichen“ noch auf Nein steht oder leer ist</label>
+      <p class="hint">Nur ohne Zustimmungsgruppe. Bitte nur einschalten, wenn die Veröffentlichung anders geklärt ist: Die Folien sind im Gottesdienst für alle sichtbar.</p>
+      <label>ChurchTools-Gruppe der hauptamtlichen Pfarrer<select name="pastorGroup"></select></label>
+      <p class="hint">Gezeigt werden die Abwesenheiten der Mitglieder, die dieser Gemeinde zugeordnet sind, ohne den Grund. Zur Auswahl stehen die Gruppen dieses Standorts.</p>
+      <label>Zusätzlich freigegebene Gruppenkalender, ein Name je Zeile<textarea name="groupCalendars" rows="3"></textarea></label>
+      <p class="hint">Gemeindekalender und Gruppenkalender, die alle Gemeindemitglieder sehen, sind immer dabei. Hier nur Kalender eintragen, deren Termine öffentlich gezeigt werden dürfen.</p>
+      <label>Titel des Beitrags mit den Gemeinde-News<input name="newsTitle" maxlength="200" placeholder="Gemeinde-News *"></label>
+      <label>Titel des Beitrags mit den Geburtstagen<input name="birthdayPostTitle" maxlength="200" placeholder="Geburtstagskinder*"></label>
+      <p class="hint">„*“ steht für beliebigen Text, Groß-/Kleinschreibung zählt nicht. Verwendet wird der neueste passende Beitrag dieses Standorts vor dem Gottesdienst. Aus den Gemeinde-News kommen die Abschnitte „Wochenprogramm …“ (Aktivitäten), „Besondere Veranstaltungen“, „Terminvorschau“ und „Vorschau“ (Folie Vorschau) und „Geburtstagskinder“; leer = Standard.</p>
+      <div class="buttons"><button>Speichern</button></div>
+    </form>
+  </section>
+
+  <section id="imageCard" hidden>
+    <h2>Bild zur Predigt</h2>
+    <p class="hint">Für die Auswahl „Bild und Titel“ erzeugt ComfyUI ein Bild zur Bibelstelle der Predigt; es liegt dann hinter der Folie.</p>
+    <form id="imageForm">
+      <label>Adresse von ComfyUI (nur für dich)<input name="comfyUrl" placeholder="http://127.0.0.1:8188" maxlength="200"></label>
+      <label>Modell (gilt für die ganze Gemeinde)<input name="model" list="models" maxlength="200"></label>
+      <datalist id="models"></datalist>
+      <p id="modelsError" class="message warning" hidden></p>
+      <label>Prompt (gilt für die ganze Gemeinde)<textarea name="prompt" rows="5" maxlength="4000"></textarea></label>
+      <p class="hint">Im Prompt wird &lt;bibelstelle&gt; durch die Bibelstelle ersetzt, &lt;titel&gt; durch den Titel im Ablauf und &lt;bibeltext&gt; durch den eingefügten deutschen Text. Leer = Standard.</p>
+      <div class="buttons"><button>Speichern</button></div>
+    </form>
   </section>
 
   <section id="pathCard" hidden>
@@ -109,6 +197,12 @@
       </div>
       <p id="templatePrivate" class="message warning" hidden>Die Vorlage liegt in deinem Benutzerprofil. Andere in der Gemeinde können sie nicht öffnen, sehen aber den Pfad mit deinem Benutzernamen. Besser ist ein gemeinsamer Ordner.</p>
       <button id="chooseTemplate">Andere Vorlage auswählen …</button>
+    </div>
+    <div class="field">
+      <span class="label">Ordner mit Liedfolien (gilt für die ganze Gemeinde)</span>
+      <output id="songsDir" class="path"></output>
+      <p class="hint">Für Lieder ohne Gesangbuchnummer werden hier (auch in Unterordnern) PowerPoint-Dateien mit dem Liednamen gesucht. Heißt eine Datei genau wie das Lied, wird sie verwendet; sonst fragt die Vorschau, welche Fassung gilt.</p>
+      <div class="buttons"><button id="chooseSongsDir">Ordner auswählen …</button><button id="resetSongsDir">Standardordner verwenden</button></div>
     </div>
     <div class="field">
       <span class="label">Zielordner für neue Foliensätze (nur für dich)</span>
@@ -135,6 +229,28 @@
     <button id="changeLogin">Anmeldung ändern</button>
   </section>
 </main>
+
+<div id="debugView">
+  <div class="debug-head">
+    <div>
+      <h2>Regeldebug-Ansicht</h2>
+      <p class="hint"><span id="debugService"></span>. Links der Ablauf mit den entstehenden Folien, rechts die Regeln, die für den Punkt gelten. Änderungen werden sofort ausprobiert, gespeichert erst mit „Regeln speichern“.</p>
+    </div>
+    <div class="buttons">
+      <button id="debugSave" class="primary">Regeln speichern</button>
+      <button id="debugReload">Ablauf neu laden</button>
+      <button id="debugClose">Schließen</button>
+    </div>
+  </div>
+  <p id="debugStatus" class="message" role="status" hidden></p>
+  <div id="debugWarningBox" class="message warning" hidden><strong>Hinweise</strong><ul id="debugWarnings"></ul></div>
+  <div id="debugGrid">
+  </div>
+  <h3>Nicht verwendete Regeln</h3>
+  <p id="debugUnusedNone" class="hint" hidden>Alle Regeln gelten für mindestens einen Ablaufpunkt.</p>
+  <ol id="debugUnused" class="rule-list"></ol>
+  <button id="debugAdd">Regel hinzufügen</button>
+</div>
 
 <dialog id="picker" aria-labelledby="pickerTitle">
   <h2 id="pickerTitle"></h2>

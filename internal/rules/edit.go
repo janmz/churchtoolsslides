@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/janmz/churchtools-utilities/textnorm"
@@ -14,9 +15,11 @@ import (
 // Row is a rule in the editor: one position, one template and the contents
 // for it. A line that names several templates becomes several rows.
 type Row struct {
-	Line     int       `json:"line"` // line in the file, 0 = new
-	Position string    `json:"position"`
-	Template string    `json:"template"`
+	Line     int    `json:"line"` // line in the file, 0 = new
+	Position string `json:"position"`
+	Template string `json:"template"`
+	// Contents of the row; "Vorziehen" carries its own template
+	// ("Vorziehen-Hören", see Content.Split).
 	Contents []Content `json:"contents"`
 	// Raw and Error describe a line that is not a valid rule.
 	Raw   string `json:"raw,omitempty"`
@@ -30,6 +33,10 @@ type ContentOption struct {
 	Template    string  `json:"template"` // suggested template
 	// NeedsItem: not possible in front of or behind the running plan.
 	NeedsItem bool `json:"needsItem"`
+	// OwnTemplate: the content names its template ("Vorziehen-Hören").
+	OwnTemplate bool `json:"ownTemplate,omitempty"`
+	// Alone: the content stands alone, without a template ("Keine Folie").
+	Alone bool `json:"alone,omitempty"`
 }
 
 // ContentOptions lists all contents for the editor.
@@ -42,19 +49,56 @@ func ContentOptions() []ContentOption {
 		{Verse, "Wochenspruch im 1. Textfeld"},
 		{SongList, "alle Liednummern im 2. Textfeld"},
 		{Song, "Nummer und Strophen oder eigene Liedfolien"},
+		{SpecialSong, "Lied ohne Nummer: Text zwischen „ - “ und Bemerkung als Liedname"},
+		{CollectionSong, "Nummer und Strophen im 1., Liedname im 2. Textfeld"},
 		{Reading, "Bibelstelle"},
-		{Sermon, "Folie ohne Text"},
+		{Sermon, "In der Vorschau wählbar: ohne Text, Titel, Bibeltext (auch zweisprachig) oder Bild"},
+		{Title, "Titel des Ablaufpunkts im 1. Textfeld"},
 		{NextService, "Tag, Uhrzeit und Predigt"},
+		{Birthdays, "bis zum nächsten Gottesdienst, nur mit Zustimmung, und aus den Beiträgen"},
+		{Activities, "Termine und Abwesenheiten der nächsten 7 Tage, auch aus dem Wochenprogramm der Gemeinde-News"},
+		{Preview, "Termine nach dem Gottesdienst aus den Gemeinde-News"},
 		{Static, "Folie ohne Text"},
+		{CopyLast, "Folie dieses Templates aus dem zeitlich nächsten Foliensatz, sonst ohne Text"},
+		{Pull, "Folie vorziehen, wenn noch nicht da"},
+		{NoSlide, "für Ablaufpunkte, die keine Folie bekommen"},
 	} {
-		options = append(options, ContentOption{c.name, c.description, contentInfo[c.name].template, c.name.NeedsItem()})
+		options = append(options, ContentOption{
+			Name: c.name, Description: c.description, Template: contentInfo[c.name].template,
+			NeedsItem: c.name.NeedsItem(), OwnTemplate: c.name == Pull, Alone: c.name == NoSlide,
+		})
 	}
 	return options
 }
 
 // NeedsItem reports whether the content takes its text from an item of the
 // running plan.
-func (c Content) NeedsItem() bool { return c == Song || c == Reading }
+func (c Content) NeedsItem() bool {
+	switch base, _ := c.Split(); base {
+	case Song, SpecialSong, CollectionSong, Reading, Title:
+		return true
+	}
+	return false
+}
+
+// Split separates the template of "Vorziehen-Hören" from the content.
+func (c Content) Split() (Content, string) {
+	if content, template, ok := templatePrefix(string(c)); ok && content == Pull {
+		return Pull, template
+	}
+	return c, ""
+}
+
+// OwnTemplate reports whether all contents of the row name their template,
+// so that the row needs none ("Vorziehen-Hören", "Keine Folie").
+func (r Row) OwnTemplate() bool {
+	for _, c := range r.Contents {
+		if base, _ := c.Split(); base != Pull && base != NoSlide {
+			return false
+		}
+	}
+	return len(r.Contents) > 0
+}
 
 // CommonPositions are usual titles in running plans of church services.
 var CommonPositions = []string{
@@ -71,10 +115,10 @@ var CommonPositions = []string{
 // Jesaja 60" → "Lesung". It is "" when the title is only the name of a song.
 func PositionName(item agenda.Item) string {
 	title := strings.TrimSpace(item.Title)
-	isSong := item.Type == agenda.TypeSong || agenda.HasSongNumber(title)
+	isSong := item.IsSong()
 	title = strings.TrimLeft(title, "0123456789.) ") // numbering
 	cut := strings.IndexAny(title, ":(0123456789")
-	for _, separator := range []string{" GB ", " – ", " - "} {
+	for _, separator := range []string{" GB ", " EB ", " – ", " - "} {
 		if i := strings.Index(title, separator); i >= 0 && (cut < 0 || i < cut) {
 			cut = i
 		}
@@ -86,7 +130,7 @@ func PositionName(item agenda.Item) string {
 	if textnorm.FoldAlnum(title) == "" {
 		return ""
 	}
-	if isSong && !strings.HasSuffix(words[0], "lied") {
+	if isSong && !strings.HasSuffix(words[len(words)-1], "lied") {
 		return ""
 	}
 	return strings.Trim(title, " \t,;.-–")
@@ -122,11 +166,22 @@ func lineRows(number int, line string) []Row {
 	}
 	var rows []Row
 	for _, a := range r.actions {
-		if n := len(rows) - 1; n >= 0 && rows[n].Template == a.Template {
+		n := len(rows) - 1
+		switch {
+		case a.Content == Pull:
+			// The pulled template belongs to the content, not to the row.
+			content := Content(string(Pull) + "-" + a.Template)
+			if n >= 0 {
+				rows[n].Contents = append(rows[n].Contents, content)
+				continue
+			}
+			rows = append(rows, Row{Line: number, Position: r.position, Contents: []Content{content}})
+		case n >= 0 && (rows[n].Template == a.Template || rows[n].Template == "" && rows[n].OwnTemplate()):
+			rows[n].Template = a.Template
 			rows[n].Contents = append(rows[n].Contents, a.Content)
-			continue
+		default:
+			rows = append(rows, Row{Line: number, Position: r.position, Template: a.Template, Contents: []Content{a.Content}})
 		}
-		rows = append(rows, Row{Line: number, Position: r.position, Template: a.Template, Contents: []Content{a.Content}})
 	}
 	return rows
 }
@@ -224,13 +279,19 @@ func (r Row) format() (string, error) {
 	}
 	names := make([]string, len(r.Contents))
 	for i, c := range r.Contents {
-		if _, known := contentInfo[c]; !known {
+		base, own := c.Split()
+		if _, known := contentInfo[base]; !known {
 			return "", fmt.Errorf("unbekannter Inhalt %q", c)
 		}
 		names[i] = string(c)
+		switch {
+		case base == Pull && (own == "" || strings.Contains(own, ",")):
+			return "", fmt.Errorf("zu %q fehlt das Folientemplate, das vorgezogen wird", Pull)
+		case base == Pull:
+			names[i] = string(Pull) + "-" + own
 		// A comma separates contents; then the template column must do.
-		if c == Static && !strings.Contains(r.Template, ",") {
-			names[i] = "Statisch-" + r.Template
+		case base == Static && !strings.Contains(r.Template, ","):
+			names[i] = string(c) + "-" + r.Template
 		}
 	}
 	if strings.ContainsAny(r.Position+r.Template, "\r\n") {
@@ -246,4 +307,80 @@ func (r Row) format() (string, error) {
 func (r Row) Outside() bool {
 	position := strings.ToUpper(strings.TrimSpace(r.Position))
 	return position == Before || position == After
+}
+
+// ParseRows makes a rule set from the rows of the editor, to try rules that
+// are not saved yet. Incomplete and faulty rows are left out; line n of the
+// set is row n.
+func ParseRows(rows []Row) (*Set, error) {
+	lines := make([]string, len(rows))
+	for i, row := range rows {
+		if line, err := row.format(); err == nil {
+			lines[i] = line
+		}
+	}
+	return Parse([]byte(strings.Join(lines, "\n")))
+}
+
+// usable reports whether the row names a position inside the running plan.
+func (r Row) usable() bool {
+	return r.Error == "" && !r.Outside() && len(foldWords(r.Position)) > 0
+}
+
+// MatchRows returns the indexes of the rows that apply to an item, as
+// Set.For does with these rows: all rows of the first fitting position.
+// Incomplete rows count as well, so that a new rule shows where it fits.
+func MatchRows(rows []Row, item agenda.Item) []int {
+	tried := map[string]bool{}
+	if !item.IsCollectionSong() {
+		tried[strings.ToLower(CollectionPosition)] = true
+	}
+	// "Kollektelied" comes first, as in Set.For.
+	ordered := slices.Clone(rows)
+	slices.SortStableFunc(ordered, func(a, b Row) int {
+		return boolOrder(isCollection(b.Position)) - boolOrder(isCollection(a.Position))
+	})
+	for _, row := range ordered {
+		key := strings.ToLower(strings.TrimSpace(row.Position))
+		if !row.usable() || tried[key] {
+			continue
+		}
+		tried[key] = true
+		if !matches(strings.TrimSpace(row.Position), item) {
+			continue
+		}
+		var indexes []int
+		for i, other := range rows {
+			if other.usable() && strings.EqualFold(strings.TrimSpace(other.Position), strings.TrimSpace(row.Position)) {
+				indexes = append(indexes, i)
+			}
+		}
+		return indexes
+	}
+	return nil
+}
+
+func boolOrder(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// Suggest returns a position for a new rule that fits the item: its name,
+// "Kollektelied" or "Lied" for songs, or its number. "" when there is none.
+func Suggest(item agenda.Item) string {
+	if item.IsCollectionSong() {
+		return CollectionPosition
+	}
+	if name := PositionName(item); name != "" && matches(name, item) {
+		return name
+	}
+	if item.IsSong() {
+		return "Lied"
+	}
+	if item.Number > 0 {
+		return strconv.Itoa(item.Number)
+	}
+	return ""
 }

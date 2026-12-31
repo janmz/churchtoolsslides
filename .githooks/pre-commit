@@ -3,7 +3,8 @@
 # Blocks secrets, working data and reports, then runs the full local CI.
 set -euo pipefail
 
-if git diff --cached --name-only | grep -Eiq '(^|/)(config\.json|\.env|securityreport\.md|codereview\.md)$|^gemeinden/|[.]potx$|(^|/)update[^/]*[.]config$'; then
+# example.potx is the neutral sample template that belongs to the repository.
+if git diff --cached --name-only | grep -v '^example[.]potx$' | grep -Eiq '(^|/)(config\.json|\.env|securityreport\.md|codereview\.md)$|^gemeinden/|[.]potx$|(^|/)update[^/]*[.]config$'; then
   echo "pre-commit: Datei mit Zugangsdaten, Gemeindedaten, Vorlage oder Prüfbericht gestaged – bitte entfernen." >&2
   exit 1
 fi

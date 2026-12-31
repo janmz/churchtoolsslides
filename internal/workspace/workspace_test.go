@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -72,37 +73,56 @@ func TestFindRejectsBadSettings(t *testing.T) {
 
 func TestDecksAreKeptAndExpire(t *testing.T) {
 	_, c := create(t)
-	start := time.Now().AddDate(-1, 0, 0)
-	first, err := c.SaveDeck(start, "Gottesdienst mit Abendmahl", []byte("1"))
-	if err != nil {
-		t.Fatal(err)
+	start := time.Date(2025, 12, 28, 10, 30, 0, 0, time.Local)
+	second, backup, err := c.SaveDeck(start, []byte("1"))
+	if err != nil || filepath.Base(second) != "2025-12-28 Gottesdienst.pptx" || backup != "" {
+		t.Fatalf("%s, %s, %v", second, backup, err)
 	}
-	second, err := c.SaveDeck(start, "Gottesdienst mit Abendmahl", []byte("2"))
-	if err != nil || first == second {
-		t.Fatalf("overwritten: %s, %v", second, err)
+	// The former version is renamed, the new one gets the name.
+	path, first, err := c.SaveDeck(start, []byte("2"))
+	if err != nil || path != second || filepath.Base(first) != "2025-12-28 Gottesdienst 1.bak.pptx" || !IsBackup(first) || IsBackup(second) {
+		t.Fatalf("%s, %s, %v", path, first, err)
 	}
 	if data, _ := os.ReadFile(first); string(data) != "1" {
 		t.Error("first version changed")
+	}
+	if data, _ := os.ReadFile(second); string(data) != "2" {
+		t.Error("new version missing")
+	}
+	// The next free number; a gap is filled.
+	if _, third, err := c.SaveDeck(start, []byte("3")); err != nil || filepath.Base(third) != "2025-12-28 Gottesdienst 2.bak.pptx" {
+		t.Fatalf("%s, %v", third, err)
+	}
+	if err := os.Remove(filepath.Join(c.DecksDir(), "2025-12-28 Gottesdienst 2.bak.pptx")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(second, []byte("2"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Names of earlier program versions still count as own files.
+	older := filepath.Join(c.DecksDir(), "2025-01-05_1030_gottesdienst.pptx")
+	if err := os.WriteFile(older, nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	foreign := filepath.Join(c.DecksDir(), "Eigene Datei.pptx")
 	if err := os.WriteFile(foreign, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now()
-	for path, months := range map[string]int{first: -7, second: -5, foreign: -12} {
+	for path, months := range map[string]int{first: -7, second: -5, foreign: -12, older: -13} {
 		if err := os.Chtimes(path, now, now.AddDate(0, months, 0)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	removed, err := c.RemoveExpired(now)
-	if err != nil || len(removed) != 1 || removed[0] != filepath.Base(first) {
+	if err != nil || len(removed) != 2 || !slices.Contains(removed, filepath.Base(first)) || !slices.Contains(removed, filepath.Base(older)) {
 		t.Fatalf("removed = %v, %v", removed, err)
 	}
 	if _, err := os.Stat(foreign); err != nil {
 		t.Error("file of the user deleted")
 	}
 	// The period never ends before the service.
-	future, err := c.SaveDeck(now.AddDate(0, 8, 0), "Gottesdienst", nil)
+	future, _, err := c.SaveDeck(now.AddDate(0, 8, 0), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,15 +205,71 @@ func TestIsDecksDir(t *testing.T) {
 	}
 }
 
-func TestFindSong(t *testing.T) {
+func TestSongFiles(t *testing.T) {
 	_, c := create(t)
-	path := filepath.Join(c.SongsDir(), "Rückenwind (neu).PPTX")
-	if err := os.WriteFile(path, nil, 0o600); err != nil {
-		t.Fatal(err)
+	dir := c.SongsDir()
+	names := []string{
+		"Rückenwind (neu).PPTX", "Rückenwind.pptx", "Fassungen/Rückenwind  Band.pptx", "Fassungen/Großer Gott.pptx", "Lob/Großer Gott.pptx",
+		"Großer Gott wir loben dich.pptx", "Notiz.txt", "~$Rückenwind.pptx", "a/b/c/tief.pptx", "a/b/c/d/zu tief.pptx",
 	}
-	for name, want := range map[string]string{"rückenwind neu": path, "Rückenwind": "", "": "", "../x": ""} {
-		if got, err := c.FindSong(name); err != nil || got != want {
-			t.Errorf("%q: %q, %v", name, got, err)
+	for _, name := range names {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
 		}
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files, err := c.SongFiles()
+	if err != nil || len(files) != 7 || slices.ContainsFunc(files, func(f string) bool { return strings.Contains(f, "zu tief") || strings.Contains(f, "~$") }) {
+		t.Fatalf("%v, %v", files, err)
+	}
+	rel := func(m SongMatches) string {
+		short := func(p string) string { r, _ := filepath.Rel(dir, p); return filepath.ToSlash(r) }
+		var similar []string
+		for _, s := range m.Similar {
+			similar = append(similar, short(s))
+		}
+		exact := ""
+		if m.Exact != "" {
+			exact = short(m.Exact)
+		}
+		return exact + " | " + strings.Join(similar, ", ")
+	}
+	for name, want := range map[string]string{
+		// Same title: taken directly, the other versions offered.
+		"rückenwind": "Rückenwind.pptx | Rückenwind (neu).PPTX, Fassungen/Rückenwind  Band.pptx",
+		// Only differences: the user chooses.
+		"Rückenwind neu": " | Rückenwind.pptx, Rückenwind (neu).PPTX",
+		// The same title twice is not unique.
+		"Großer Gott": " | Lob/Großer Gott.pptx, Fassungen/Großer Gott.pptx, Großer Gott wir loben dich.pptx",
+		"tief":        "a/b/c/tief.pptx | ",
+		"Unbekannt":   " | ",
+		"":            " | ",
+		"../x":        " | ",
+	} {
+		if got := rel(MatchSongs(files, name)); got != want {
+			t.Errorf("%q: %q, want %q", name, got, want)
+		}
+	}
+
+	// Another directory, stored relative to the campus when inside it.
+	other := t.TempDir()
+	if err := c.SetSongsDir(other); err != nil || c.SongsDir() != other {
+		t.Fatalf("%v, %s", err, c.SongsDir())
+	}
+	if err := c.SetSongsDir(filepath.Join(c.Dir, "lieder", "a")); err != nil || c.Settings.SongsDir != filepath.Join("lieder", "a") {
+		t.Fatalf("%v, %q", err, c.Settings.SongsDir)
+	}
+	if err := c.SetSongsDir("relativ"); err == nil {
+		t.Error("relative path accepted")
+	}
+	if err := c.SetSongsDir(""); err != nil || c.SongsDir() != dir {
+		t.Errorf("%v, %s", err, c.SongsDir())
+	}
+	reread, ok, err := Find(filepath.Dir(filepath.Dir(c.Dir)), c.Settings.CampusID)
+	if err != nil || !ok || reread.Settings.SongsDir != "" {
+		t.Errorf("%v %v %+v", ok, err, reread)
 	}
 }

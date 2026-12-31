@@ -9,6 +9,11 @@
 #   Lesung       Titel enthält das Wort "Lesung" (* = beliebige Zeichen,
 #                z. B. "*lied" für Eingangslied, Schlusslied ...)
 #   Lied         zusätzlich: verknüpfte Lieder und Titel mit "GB 123"
+#   Kollektelied Lied mit "Kollekte" in der Bemerkung, im Titel vor dem
+#                Doppelpunkt oder in Klammern am Ende; gilt vor allen anderen
+#                Regeln, auch vor "Lied"
+#   *            jeder Ablaufpunkt mit Titel, außer Überschriften (Catch-All,
+#                darum als letzte Regel)
 #   Je Ablaufpunkt gilt der erste passende Name in dieser Datei. Mehrere
 #   Zeilen mit demselben Namen gelten alle, in dieser Reihenfolge.
 #
@@ -20,10 +25,39 @@
 #   Tagesvers      Wochenspruch ins 1. Textfeld
 #   Lieder         alle Gesangbuchnummern ins 2. Textfeld
 #   Lied           Liedfolie bzw. eigene Liedfolien (.pptx), wenn ohne GB-Nummer
+#   Sonderlied     Lied ohne Nummer: Text zwischen " - " im Titel und/oder die
+#                  Bemerkung als Liedname ("Lied: - instrumental -");
+#                  Standard-Folientemplate "Lied Gesangbuch"
+#   Kollektelied   Nummer und Strophen ("Lied 331, 1-3") ins 1., Liedname
+#                  ins 2. Textfeld
+#                  (Standard-Folientemplate "Lied Gesangbuch Kollekte")
 #   Lesung         "Lesung:" und Bibelstelle
-#   Predigt        Folie zur Predigt, ohne Text
+#   Predigt        Folie zur Predigt; in der Vorschau wählbar: ohne Text, Titel aus dem
+#                  Ablauf, Bibeltext (deutsch oder zweisprachig) oder Bild und Titel
+#   Titel übernehmen  Titel des Ablaufpunkts ins Titelfeld der Folie (Standard-
+#                  Folientemplate "Informationen")
 #   NächsterGoDi   Wochentag, Uhrzeit und Predigt des nächsten Gottesdienstes
+#   Geburtstage    Geburtstage bis zum nächsten Gottesdienst (einschließlich),
+#                  nur Mitglieder der eingestellten Zustimmungsgruppe; ohne
+#                  Gruppe Personen der Gemeinde und der Pfarrer-Gruppe mit
+#                  "Geburtsdatum veröffentlichen" = Ja
+#                  sowie die Geburtstagskinder der nächsten 7 Tage aus den
+#                  Beiträgen "Gemeinde-News *" und "Geburtstagskinder*"
+#   Aktivitäten    Termine der nächsten 7 Tage und Abwesenheiten der Pfarrer,
+#                  dazu das Wochenprogramm der Gemeinde-News (ohne Termine eine
+#                  Folie ohne Einträge)
+#   Vorschau       Termine nach dem Gottesdienst aus den Gemeinde-News
+#                  (Abschnitte "Besondere Veranstaltungen", "Terminvorschau",
+#                  "Vorschau"; Standard-Folientemplate "Vorschau")
+#                  Bei mehreren Quellen kommt in die Folie, was in allen steht;
+#                  in der Vorschau der Oberfläche ist jeder Eintrag wählbar.
 #   Statisch-XYZ   Folie mit dem Folientemplate XYZ, ohne Text
+#   Vorziehen-XYZ  Folie XYZ ohne Text vor diesem Ablaufpunkt, wenn es bisher
+#                  keine Folie XYZ gab (z. B. "Lesung" mit "Vorziehen-Hören")
+#   Letzte kopieren  Folie dieses Folientemplates aus dem zeitlich nächsten
+#                  Foliensatz (Gemeindeordner und Zielordner), sonst ohne Text
+#   Keine Folie    bewusst keine Folie, z. B. damit "*" den Punkt nicht
+#                  erfasst; das Folientemplate bleibt leer ("")
 
 "VOR"      "Begrüßung"                         "Tagesvers, Lieder"
 
@@ -32,7 +66,13 @@
 "Lesung"   "Lesung"                            "Lesung"
 "*lesung"  "Lesung"                            "Lesung"
 
-# Die Vorlage hat kein Layout "Predigt", deshalb eine leere weiße Folie.
+# Eine leere weiße Folie. Mit einem Layout "Predigt" mit Textfeld kann die Vorschau
+# dort auch Titel, Bibeltext oder ein Bild zeigen.
 "Predigt"  "Trennfolie weiß"                   "Predigt"
+
+# Zum Einschalten das # am Zeilenanfang entfernen:
+# "Kollektelied"      "Lied Gesangbuch Kollekte" "Kollektelied"
+# "Bekanntmachungen"  "Gemeindeveranstaltungen"  "Aktivitäten"
+# "Bekanntmachungen"  "Liedfolie Text"           "Geburtstage"
 
 "NACH"     "Nächster Gottesdienst (Freitext)"  "NächsterGoDi"

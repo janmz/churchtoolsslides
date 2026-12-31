@@ -29,12 +29,13 @@ const (
 	contentTypesPart = "[Content_Types].xml"
 	rootRelsPart     = "_rels/.rels"
 
-	ctRels         = "application/vnd.openxmlformats-package.relationships+xml"
-	ctPresentation = "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"
-	ctTemplate     = "application/vnd.openxmlformats-officedocument.presentationml.template.main+xml"
-	ctSlideshow    = "application/vnd.openxmlformats-officedocument.presentationml.slideshow.main+xml"
-	ctSlide        = "application/vnd.openxmlformats-officedocument.presentationml.slide+xml"
-	ctMaster       = "application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"
+	ctRels          = "application/vnd.openxmlformats-package.relationships+xml"
+	ctPresentation  = "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"
+	ctTemplate      = "application/vnd.openxmlformats-officedocument.presentationml.template.main+xml"
+	ctSlideshow     = "application/vnd.openxmlformats-officedocument.presentationml.slideshow.main+xml"
+	ctMacroTemplate = "application/vnd.ms-powerpoint.template.macroEnabled.main+xml"
+	ctSlide         = "application/vnd.openxmlformats-officedocument.presentationml.slide+xml"
+	ctMaster        = "application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"
 
 	nsA    = "http://schemas.openxmlformats.org/drawingml/2006/main"
 	nsP    = "http://schemas.openxmlformats.org/presentationml/2006/main"
@@ -45,6 +46,7 @@ const (
 	relSlide  = nsR + "/slide"
 	relLayout = nsR + "/slideLayout"
 	relMaster = nsR + "/slideMaster"
+	relImage  = nsR + "/image"
 )
 
 // Package is an opened presentation.
@@ -57,11 +59,17 @@ type Package struct {
 	presPart  string
 	pres      *etree.Document
 	presRels  []relationship
-	layouts   []*Layout
-	slides    []*Slide // created slides, rendered by Save
+	// Macros is true for a template with macros (.potm); they are never
+	// written to the result.
+	Macros  bool
+	layouts []*Layout
+	slides  []*Slide // created slides, rendered by Save
+	// headingStyle is the format of the fixed headings of the layouts.
+	headingStyle *etree.Element
 
 	mediaByHash map[[32]byte]string // filled on the first import
 	masters     []masterPrint       // known masters, to avoid duplicates
+	outline     bool                // only the XML parts were read (OpenOutline)
 }
 
 // relationship is one entry of a .rels part.
@@ -70,16 +78,25 @@ type relationship struct {
 	External         bool
 }
 
-// Open reads a .pptx, .potx or .ppsx file from memory.
+// Open reads a .pptx, .potx, .potm or .ppsx file from memory.
 func Open(data []byte) (*Package, error) {
-	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	return openZip(bytes.NewReader(data), int64(len(data)), false)
+}
+
+// OpenOutline reads only the XML parts of a presentation, without pictures and
+// media, e.g. from a file on a network drive: enough for SlideLayouts and
+// CheckSlideImport, but such a package can neither be saved nor copied from.
+func OpenOutline(r io.ReaderAt, size int64) (*Package, error) { return openZip(r, size, true) }
+
+func openZip(r io.ReaderAt, size int64, outline bool) (*Package, error) {
+	zr, err := zip.NewReader(r, size)
 	if err != nil {
 		return nil, errors.New("keine PowerPoint-Datei im Format .pptx/.potx (alte .ppt-Dateien bitte in PowerPoint als .pptx speichern)")
 	}
 	if len(zr.File) > maxParts {
 		return nil, errors.New("PowerPoint-Datei enthält zu viele Bestandteile")
 	}
-	p := &Package{parts: map[string][]byte{}, parsed: map[string]bool{}, defaults: map[string]string{}, overrides: map[string]string{}}
+	p := &Package{parts: map[string][]byte{}, parsed: map[string]bool{}, defaults: map[string]string{}, overrides: map[string]string{}, outline: outline}
 	remaining := int64(maxFileBytes)
 	for _, f := range zr.File {
 		if strings.HasSuffix(f.Name, "/") {
@@ -88,6 +105,10 @@ func Open(data []byte) (*Package, error) {
 		name := strings.TrimPrefix(f.Name, "/")
 		if _, duplicate := p.parts[name]; duplicate || !validPartName(name) {
 			return nil, fmt.Errorf("PowerPoint-Datei beschädigt: unzulässiger Bestandteil %q", f.Name)
+		}
+		if outline && !strings.HasSuffix(name, ".xml") && !strings.HasSuffix(name, ".rels") {
+			p.parts[name] = nil // known, not read
+			continue
 		}
 		content, err := readZipFile(f, remaining)
 		if err != nil {
@@ -173,8 +194,10 @@ func (p *Package) readPresentation() error {
 	}
 	switch ct := p.contentType(p.presPart); {
 	case ct == ctPresentation, ct == ctTemplate, ct == ctSlideshow:
+	case ct == ctMacroTemplate:
+		p.Macros = true
 	case strings.Contains(ct, "macroEnabled"):
-		return errors.New("PowerPoint-Dateien mit Makros werden nicht unterstützt (bitte als .pptx/.potx speichern)")
+		return errors.New("PowerPoint-Dateien mit Makros werden nur als Vorlage (.potm) unterstützt (bitte als .pptx/.potx speichern)")
 	default:
 		return errors.New("datei ist keine PowerPoint-Präsentation")
 	}
@@ -404,11 +427,15 @@ func (p *Package) appendSlidePart(part string) {
 // Save returns the presentation as .pptx. Parts that are no longer
 // referenced are left out.
 func (p *Package) Save() ([]byte, error) {
+	if p.outline {
+		return nil, errOutline
+	}
 	for _, s := range p.slides {
 		p.parts[s.part] = s.render()
 	}
-	// A template (.potx) becomes a normal presentation.
+	// A template (.potx, .potm) becomes a normal presentation without macros.
 	p.overrides[p.presPart] = ctPresentation
+	p.presRels = withoutCode(p.presRels)
 	data, err := p.pres.WriteToBytes()
 	if err != nil {
 		return nil, err
@@ -465,7 +492,20 @@ func (p *Package) dropProperties() error {
 			kept = append(kept, r)
 		}
 	}
-	return p.writeRels("", kept)
+	return p.writeRels("", withoutCode(kept))
+}
+
+// withoutCode drops macros (VBA project) and ribbon customisations, whose
+// buttons call macros. The parts are then no longer reachable and left out.
+func withoutCode(rels []relationship) []relationship {
+	kept := make([]relationship, 0, len(rels))
+	for _, r := range rels {
+		kind := strings.ToLower(r.Type)
+		if !strings.HasSuffix(kind, "/vbaproject") && !strings.HasSuffix(kind, "/ui/extensibility") {
+			kept = append(kept, r)
+		}
+	}
+	return kept
 }
 
 // reachableParts lists all parts reachable from the package root, including
@@ -507,6 +547,11 @@ func (p *Package) contentTypesXML(names []string) ([]byte, error) {
 	root := doc.CreateElement("Types")
 	root.CreateAttr("xmlns", nsCT)
 	p.defaults["rels"] = ctRels
+	for ext, ct := range p.defaults {
+		if strings.Contains(strings.ToLower(ct), "vbaproject") {
+			delete(p.defaults, ext) // the macros are left out
+		}
+	}
 	exts := make([]string, 0, len(p.defaults))
 	for ext := range p.defaults {
 		exts = append(exts, ext)

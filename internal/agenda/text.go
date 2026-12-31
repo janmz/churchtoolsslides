@@ -2,9 +2,12 @@ package agenda
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/janmz/churchtools-slides/internal/bible"
 )
 
 // Song is a song of the running plan.
@@ -23,7 +26,7 @@ func (s Song) SingleVerse() bool { return s.Verses != "" && !strings.ContainsAny
 const verseList = `\d{1,2}[a-z]?(?:\s*(?:-|–|\+|,|&|und\b|u\.)\s*\d{1,2}[a-z]?)*`
 
 var (
-	songbookMark  = regexp.MustCompile(`(?i)GB|Gesangbuch`)
+	songbookMark  = regexp.MustCompile(`(?i)GB|EB|Gesangbuch`)
 	numberBefore  = regexp.MustCompile(`(?i)(\d{1,4}[a-z]?)\s*[-.]?\s*\(?$`)
 	numberAfter   = regexp.MustCompile(`(?i)^\s*(?:Nr\.?|Nummer)?\s*[-:.]?\s*(\d{1,4}[a-z]?)`)
 	closingMark   = regexp.MustCompile(`^\s*\)`)
@@ -33,9 +36,15 @@ var (
 	verseSplit    = regexp.MustCompile(`(?i)\s*(?:\+|,|&|und\b|u\.)\s*`)
 	verseRange    = regexp.MustCompile(`\s*[-–]\s*`)
 	// "Lied:", "Eingangslied -", "Lied 2:" or the bare word in front of a name.
-	songLabel = regexp.MustCompile(`(?i)^\s*(?:\p{L}*lied(?:er)?(?:\s+\d+)?\s*(?:[:–-]|$)|lied(?:er)?\s)`)
+	songLabel = regexp.MustCompile(`(?i)^\s*(?:[\p{L}-]*lied(?:er)?(?:\s+\d+)?\s*(?:[:–-]|$)|lied(?:er)?\s)`)
+	// songTitle marks a song by its title: "Eröffnungslied: Name",
+	// "Lobpreis-Lied: Name", "Lied zur Kollekte: Name".
+	songTitle = regexp.MustCompile(`(?i)^[^:]*lied(?:\s[^:]*)?:\s*\S`)
+	// noteNumber is a note with only a song book number and verses, e.g.
+	// "164, 1 - 3".
+	noteNumber = regexp.MustCompile(`^\s*(\d{1,4})\s*(?:,\s*(` + verseList + `)?)?\s*$`)
 	// The text in front of a number is only a label ("Eingangslied GB 42").
-	songLabelOnly = regexp.MustCompile(`(?i)^\s*\p{L}*lied(?:er)?(?:\s+\d+)?\s*[:–-]?\s*\(?$`)
+	songLabelOnly = regexp.MustCompile(`(?i)^\s*[\p{L}-]*lied(?:er)?(?:\s+\d+)?\s*[:–-]?\s*\(?$`)
 )
 
 // songRef is a song book reference found in a text.
@@ -57,7 +66,7 @@ func runeAt(text string, i int) rune {
 	return r
 }
 
-// findRefs finds "GB 42", "42 GB", "GB 42,1-4", "42 GB 1-3" …
+// findRefs finds "GB 42" ("EB" is the same), "42 GB", "GB 42,1-4", "42 GB 1-3" …
 func findRefs(text string) []songRef {
 	var refs []songRef
 	consumed := 0
@@ -198,6 +207,12 @@ func keywordVerses(text string) string {
 	return ""
 }
 
+// IsSong reports whether the item is a song: a song item, a title with a song
+// book number or a title like "Eröffnungslied: Name".
+func (i Item) IsSong() bool {
+	return i.Type == TypeSong || HasSongNumber(i.Title) || songTitle.MatchString(i.Title)
+}
+
 // HasSongNumber reports whether a text names a song book number.
 func HasSongNumber(text string) bool { return len(findRefs(text)) > 0 }
 
@@ -219,7 +234,137 @@ func (i Item) SongbookSongs() []Song {
 		}
 		return songs
 	}
+	// "Eröffnungslied: Name" or a linked song with the note "164, 1 - 3": the
+	// bare number is from the song book. With a linked song only when it
+	// cannot be a verse (see numberNotVerse).
+	if i.Song != nil || songTitle.MatchString(i.Title) {
+		lines := strings.Split(i.Note, "\n")
+		for n, line := range lines {
+			if m := noteNumber.FindStringSubmatch(line); m != nil && (i.Song == nil || numberNotVerse(m[1], m[2])) {
+				song := Song{Number: m[1], Verses: normalizeVerses(m[2])}
+				// The number is no verse: complete from the other lines.
+				rest := i
+				rest.Note = strings.Join(append(lines[:n:n], lines[n+1:]...), "\n")
+				rest.complete(&song)
+				return []Song{song}
+			}
+		}
+	}
 	return nil
+}
+
+var (
+	// collectionMark: "Kollekte", "Kollektenlied", "zur Kollekte" ...
+	collectionMark = regexp.MustCompile(`(?i)kollekte`)
+	// trailingBrackets is the text in brackets at the end of a title.
+	trailingBrackets = regexp.MustCompile(`\s*\(([^()]*)\)\s*$`)
+)
+
+// collectionLabel returns the part of the title in front of the colon when it
+// names the collection ("Lied zur Kollekte: Name"); without a colon a first
+// word like "Kollektenlied".
+func (i Item) collectionLabel() (label string, ok bool) {
+	title := strings.TrimSpace(i.Title)
+	if before, _, found := strings.Cut(title, ":"); found {
+		return before, collectionMark.MatchString(before)
+	}
+	if first, _, _ := strings.Cut(title, " "); collectionMark.MatchString(first) {
+		return first, true
+	}
+	return "", false
+}
+
+// IsCollectionSong reports whether a song is sung during the collection:
+// "Kollekte" in the note, in front of the colon of the title or in brackets at
+// its end ("Großer Gott GB 331 (Kollekte)").
+func (i Item) IsCollectionSong() bool {
+	if !i.IsSong() {
+		return false
+	}
+	if _, ok := i.collectionLabel(); ok || collectionMark.MatchString(i.Note) {
+		return true
+	}
+	m := trailingBrackets.FindStringSubmatch(i.Title)
+	return m != nil && collectionMark.MatchString(m[1])
+}
+
+// CollectionSongs returns the songs of a collection song without the marks of
+// the collection in name and verses.
+func (i Item) CollectionSongs() []Song {
+	clean := i
+	if m := trailingBrackets.FindStringSubmatchIndex(clean.Title); m != nil && collectionMark.MatchString(clean.Title[m[2]:m[3]]) {
+		clean.Title = clean.Title[:m[0]]
+	}
+	if label, ok := clean.collectionLabel(); ok {
+		// Keep a label, so that "Lied: Name" with the note "164" still works.
+		clean.Title = "Lied" + strings.TrimPrefix(strings.TrimSpace(clean.Title), label)
+		if !strings.Contains(clean.Title, ":") {
+			clean.Title = "Lied:" + strings.TrimPrefix(clean.Title, "Lied")
+		}
+	}
+	var note []string
+	for _, line := range strings.Split(clean.Note, "\n") {
+		if !collectionMark.MatchString(line) {
+			note = append(note, line)
+		}
+	}
+	clean.Note = strings.Join(note, "\n")
+	return clean.Songs()
+}
+
+// betweenDashes finds the text between " - " and " - " (or the end):
+// "Lied: - instrumental -" → "instrumental".
+var betweenDashes = regexp.MustCompile(`(?:^|\s)[-–]\s+(.+?)\s*(?:\s[-–](?:\s|$)|[-–]$|$)`)
+
+// SpecialSong returns the name lines of a song without number: the text
+// between " - " in the title and/or the lines of the note. Without both, the
+// title without its label or the linked song.
+func (i Item) SpecialSong() []string {
+	var lines []string
+	if m := betweenDashes.FindStringSubmatch(i.Title); m != nil {
+		if name := strings.TrimSpace(m[1]); name != "" {
+			lines = append(lines, name)
+		}
+	}
+	for _, line := range strings.Split(i.Note, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) > 0 {
+		return lines
+	}
+	name := nameWithoutRefs(i.Title)
+	if name == "" && i.Song != nil {
+		name = nameWithoutRefs(i.Song.Title)
+	}
+	if name == "" {
+		return nil
+	}
+	return []string{name}
+}
+
+// maxVerses: a bare number above it in the note of a linked song is a song
+// book number, not a verse.
+const maxVerses = 20
+
+// numberNotVerse reports whether the first number of a note of a linked song
+// is a song book number: it is greater than the verse after it ("164, 1-3";
+// verse lists ascend, so "1, 3" are verses), or alone and above maxVerses.
+func numberNotVerse(number, verses string) bool {
+	n, err := strconv.Atoi(number)
+	if err != nil {
+		return false
+	}
+	if verses == "" {
+		return n > maxVerses
+	}
+	end := strings.IndexFunc(verses, func(r rune) bool { return !unicode.IsDigit(r) })
+	if end < 0 {
+		end = len(verses)
+	}
+	first, err := strconv.Atoi(verses[:end])
+	return err == nil && n > first
 }
 
 // Songs returns the songs of an item that is known to be a song: the song
@@ -289,4 +434,19 @@ func (i Item) Reading() (passage string, exact bool) {
 		}
 	}
 	return title, false
+}
+
+// Passage returns the Bible passage named in the title or note of an item
+// (e.g. a sermon "Predigt zur Jahreslosung Jeremia 41,10"), normalised by
+// bible.Normalize. Only complete references with a known book count; ok is
+// false without one.
+func (i Item) Passage() (passage string, ok bool) {
+	for _, text := range []string{i.Title, i.Note} {
+		for _, m := range bibleRef.FindAllString(text, -1) {
+			if passage, ok = bible.Parse(strings.Join(strings.Fields(m), " ")); ok {
+				return passage, true
+			}
+		}
+	}
+	return "", false
 }

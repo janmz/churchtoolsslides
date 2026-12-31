@@ -157,3 +157,35 @@ func TestCheckOutputDir(t *testing.T) {
 		}
 	}
 }
+
+func TestStream(t *testing.T) {
+	s := testServer()
+	s.Streams = map[string]Stream{
+		"count": func(body []byte, progress func(string)) (any, error) {
+			progress("eins")
+			progress("zwei\x1b[0m")
+			return string(body), nil
+		},
+		"fail": func(_ []byte, progress func(string)) (any, error) {
+			progress("eins")
+			return nil, errors.New("kaputt")
+		},
+	}
+	read := func(target string, change func(*http.Request)) (int, string) {
+		resp := request(s, "POST", target, change)
+		body, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(body)
+	}
+	if status, body := read("/stream/count", nil); status != 200 || body != "{\"progress\":\"eins\"}\n{\"progress\":\"zwei [0m\"}\n{\"result\":\"{\\\"a\\\":1}\"}\n" {
+		t.Errorf("%d %q", status, body)
+	}
+	if status, body := read("/stream/fail", nil); status != 200 || !strings.HasSuffix(body, "{\"error\":\"kaputt\"}\n") {
+		t.Errorf("%d %q", status, body)
+	}
+	if status, _ := read("/stream/x", nil); status != 404 {
+		t.Errorf("unknown stream: %d", status)
+	}
+	if status, _ := read("/stream/count", func(r *http.Request) { r.Header.Del(keyHeader) }); status != 403 {
+		t.Errorf("without key: %d", status)
+	}
+}

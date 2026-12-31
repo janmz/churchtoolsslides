@@ -38,6 +38,9 @@ type Config struct {
 	TrustedHosts []string `json:"trusted_hosts,omitempty"`
 	// Port of the local web interface, 0 = DefaultPort.
 	Port int `json:"port,omitempty"`
+	// ComfyURL is the ComfyUI that creates the pictures of sermons on this
+	// computer, "" = comfy.DefaultURL.
+	ComfyURL string `json:"comfyui_url,omitempty"`
 }
 
 // JSON keys of values that are changed one by one.
@@ -46,6 +49,7 @@ const (
 	KeyOutputDir = "output_dir"
 	KeyPort      = "port"
 	KeyTrusted   = "trusted_hosts"
+	KeyComfyURL  = "comfyui_url"
 )
 
 // DefaultPort of the local web interface.

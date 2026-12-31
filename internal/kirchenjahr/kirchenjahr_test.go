@@ -23,7 +23,7 @@ func server(t *testing.T) *Client {
 		fmt.Fprintf(w, link, "https://example.org/x/", "27.12.2026", "Fremd")
 	})
 	mux.HandleFunc("/advent/", func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `<h3 class="h"> <span data-tippy-content="Die Wochensprüche …">Spruch der Woche</span></h3><div class="a b"> "Freuet euch! Der Herr ist nahe!" | <a class="" href="x"><span>Phil 4,4.5b</span></a></div></div><h3><span>Psalm der Woche</span></h3><div>Ps 1</div>`)
+		fmt.Fprint(w, `<h3 class="h"> <span data-tippy-content="Die Wochensprüche …">Spruch der Woche</span></h3><div class="a b"> "Freuet euch! Der Herr ist nahe!" | <a class="" href="x"><span>Phil 4,4.5b</span><span class="sr-only new-tab-hint">, neuer Tab</span></a></div></div><h3><span>Psalm der Woche</span></h3><div>Ps 1</div>`)
 	})
 	mux.HandleFunc("/vesper/", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `<h3><span>Spruch des Tages</span></h3><div class="c">"Fürchtet euch nicht &#8211; heute!" | <a><span>Lk 2,10</span></a></div>`)

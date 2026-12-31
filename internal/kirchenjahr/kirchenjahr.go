@@ -59,6 +59,8 @@ var (
 	// Heading "Spruch der Woche" / "Spruch des Tages", then the entry text.
 	verseEntry = regexp.MustCompile(`(?s)>\s*Spruch (?:der Woche|des Tages)\s*<.*?<div[^>]*>(.*?)</div>`)
 	tags       = regexp.MustCompile(`<[^>]*>`)
+	// Hints for screen readers such as ", neuer Tab" behind a link.
+	screenReaderOnly = regexp.MustCompile(`(?s)<(?:span|div)\b[^>]*\bclass="[^"]*\bsr-only\b[^"]*"[^>]*>.*?</(?:span|div)>`)
 )
 
 // Days returns the days of the church year that apply to date: those on the
@@ -129,7 +131,7 @@ func parseVerse(page string) (Verse, error) {
 	if m == nil {
 		return Verse{}, errors.New("auf kirchenjahr-evangelisch.de wurde kein Spruch gefunden (Seite geändert?)")
 	}
-	text := html.UnescapeString(tags.ReplaceAllString(m[1], ""))
+	text := html.UnescapeString(tags.ReplaceAllString(screenReaderOnly.ReplaceAllString(m[1], ""), ""))
 	text = strings.Join(strings.Fields(text), " ")
 	// "Text" | Reference
 	verse := Verse{Text: text}

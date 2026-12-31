@@ -3,7 +3,9 @@ package cmd
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"github.com/janmz/churchtools-slides/internal/agenda"
 	"github.com/janmz/churchtools-slides/internal/config"
 	"github.com/janmz/churchtools-slides/internal/deck"
+	"github.com/janmz/churchtools-slides/internal/rules"
 	"github.com/janmz/churchtools-slides/internal/webui"
 	"github.com/janmz/churchtools-slides/internal/winpath"
 	"github.com/janmz/churchtools-slides/internal/workspace"
@@ -36,6 +39,20 @@ type webApp struct {
 	allowed  map[string]bool  // editor groups the user is a member of
 	titles   map[int][]string // campus → positions of recent running plans
 	campusID int              // shown by the page, for downloads
+	// cache holds what preview, creation and debug view loaded for one
+	// service.
+	cache *planCache
+	// painting: a picture is being created, the lock is free meanwhile.
+	painting bool
+}
+
+// cacheFor returns what was loaded for a service in the last minutes; reload
+// drops it.
+func (w *webApp) cacheFor(eventID int, reload bool) *planCache {
+	if c := w.cache; reload || c == nil || c.eventID != eventID || time.Now().After(c.until) {
+		w.cache = &planCache{eventID: eventID, until: time.Now().Add(cacheKeep), values: map[string]any{}}
+	}
+	return w.cache
 }
 
 func newWebApp(version string) *webApp { return &webApp{version: version} }
@@ -49,13 +66,20 @@ func (w *webApp) server(port int) *webui.Server {
 			"login":     action(w, w.login),
 			"setup":     action(w, w.setup),
 			"template":  action(w, w.setTemplate),
+			"songsDir":  action(w, w.setSongsDir),
 			"trust":     action(w, w.trustHost),
 			"output":    action(w, w.setOutput),
 			"port":      action(w, w.setPort),
+			"sources":   action(w, w.setSources),
+			"groups":    action(w, w.groups),
 			"rules":     action(w, w.rules),
 			"saveRules": action(w, w.saveRules),
-			"preview":   action(w, w.preview),
-			"create":    action(w, w.create),
+			"preview":   action(w, func(in jobInput) (*jobOutput, error) { return w.preview(in, nil) }),
+			"debug":     action(w, w.debugRules),
+			"create":    action(w, func(in jobInput) (*jobOutput, error) { return w.create(in, nil) }),
+			"picture":   action(w, w.sermonPicture),
+			"models":    action(w, w.comfyModels),
+			"image":     action(w, w.setImage),
 			// Not serialised: a missing network drive may take long.
 			"browse": func(body []byte) (any, error) {
 				in, err := webui.Decode[browseInput](body)
@@ -65,7 +89,29 @@ func (w *webApp) server(port int) *webui.Server {
 				return browse(in)
 			},
 		},
+		Streams: map[string]webui.Stream{
+			"preview": stream(w, w.preview),
+			"create":  stream(w, w.create),
+			"paint":   w.paintStream,
+		},
 		Deck: w.deckPath,
+	}
+}
+
+// stream is action for a Stream.
+func stream[In, Out any](w *webApp, run func(In, func(string)) (Out, error)) webui.Stream {
+	return func(body []byte, progress func(string)) (any, error) {
+		in, err := webui.Decode[In](body)
+		if err != nil {
+			return nil, err
+		}
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		out, err := run(in, progress)
+		if err != nil {
+			w.account = nil // log in again next time
+		}
+		return out, err
 	}
 }
 
@@ -153,6 +199,14 @@ type option struct {
 	Name string `json:"name"`
 }
 
+// serviceOption is a service in the list of the page.
+type serviceOption struct {
+	ID   int    `json:"id"`
+	Name string `json:"name"`
+	Day  string `json:"day"`  // YYYY-MM-DD
+	Deck string `json:"deck"` // stored presentation of the day, "" = none
+}
+
 type storedDeck struct {
 	Name string `json:"name"`
 	Keep string `json:"keep"`
@@ -182,16 +236,26 @@ type stateOutput struct {
 	// opened there.
 	TrustHost string `json:"trustHost"`
 	// TemplatePrivate: others cannot reach the file in this user's profile.
-	TemplatePrivate bool         `json:"templatePrivate"`
-	OutputDir       string       `json:"outputDir"`
-	Services        []option     `json:"services"`
-	ServicesErr     string       `json:"servicesError"`
-	Decks           []storedDeck `json:"decks"`
-	DecksDir        string       `json:"decksDir"`
-	SongsDir        string       `json:"songsDir"`
-	KeepMonths      int          `json:"keepMonths"`
-	SavedPort       int          `json:"savedPort"`
-	ServicesDays    int          `json:"servicesDays"`
+	TemplatePrivate bool            `json:"templatePrivate"`
+	OutputDir       string          `json:"outputDir"`
+	Services        []serviceOption `json:"services"`
+	ServicesErr     string          `json:"servicesError"`
+	Decks           []storedDeck    `json:"decks"`
+	DecksDir        string          `json:"decksDir"`
+	SongsDir        string          `json:"songsDir"`
+	SongsDirDefault bool            `json:"songsDirDefault"`
+	KeepMonths      int             `json:"keepMonths"`
+	SavedPort       int             `json:"savedPort"`
+	ServicesDays    int             `json:"servicesDays"`
+	BirthdayGroup   string          `json:"birthdayGroup"`
+	PastorGroup     string          `json:"pastorGroup"`
+	WithoutConsent  bool            `json:"withoutConsent"`
+	GroupCalendars  []string        `json:"groupCalendars"`
+	NewsTitle       string          `json:"newsTitle"`
+	BirthdayTitle   string          `json:"birthdayPostTitle"`
+	ComfyURL        string          `json:"comfyUrl"`
+	ImageModel      string          `json:"imageModel"`
+	ImagePrompt     string          `json:"imagePrompt"`
 }
 
 // state returns everything the page shows. Problems of one part are reported
@@ -246,6 +310,13 @@ func (w *webApp) state(in stateInput) (*stateOutput, error) {
 	}
 	out.Template, out.KeepMonths = absolute(s.campus.TemplatePath()), s.campus.Settings.KeepMonths
 	out.DecksDir, out.SongsDir = absolute(s.campus.DecksDir()), absolute(s.campus.SongsDir())
+	out.SongsDirDefault = s.campus.Settings.SongsDir == ""
+	settings := s.campus.Settings
+	out.BirthdayGroup, out.PastorGroup, out.GroupCalendars = settings.BirthdayGroup, settings.PastorGroup, settings.GroupCalendars
+	out.WithoutConsent = settings.BirthdaysWithoutConsent
+	out.NewsTitle, out.BirthdayTitle = settings.PostTitles()
+	out.ImageModel, out.ImagePrompt = settings.ImageSettings()
+	out.ComfyURL = comfyURL(a.cfg)
 	out.TemplatePrivate = winpath.InUserProfile(out.Template)
 	if out.TrustHost = s.untrustedHost(); out.TrustHost != "" {
 		out.TemplateErr = "" // the page asks
@@ -256,15 +327,23 @@ func (w *webApp) state(in stateInput) (*stateOutput, error) {
 	if err != nil {
 		out.ServicesErr = webui.PrintableLines(err.Error())
 	}
-	for _, e := range services {
-		out.Services = append(out.Services, option{e.ID, e.StartDate.In(s.loc).Format("02.01.2006, 15:04") + " Uhr – " + e.Name})
-	}
 	decks, err := s.campus.Decks()
 	if err != nil {
 		return nil, err
 	}
+	saved := map[string]bool{}
 	for _, d := range decks {
-		out.Decks = append(out.Decks, storedDeck{filepath.Base(d.Path), d.Expires.In(s.loc).Format("02.01.2006")})
+		name := filepath.Base(d.Path)
+		saved[name] = true
+		out.Decks = append(out.Decks, storedDeck{name, d.Expires.In(s.loc).Format("02.01.2006")})
+	}
+	for _, e := range services {
+		start := e.StartDate.In(s.loc)
+		o := serviceOption{ID: e.ID, Name: start.Format("02.01.2006, 15:04") + " Uhr – " + e.Name, Day: start.Format(time.DateOnly)}
+		if name := workspace.DeckName(start); saved[name] {
+			o.Deck = name
+		}
+		out.Services = append(out.Services, o)
 	}
 	return out, nil
 }
@@ -387,6 +466,7 @@ type pathInput struct {
 }
 
 func (w *webApp) setTemplate(in pathInput) (*done, error) {
+	w.cache = nil // the settings change what is loaded
 	s, err := w.existing(in.CampusID)
 	if err != nil {
 		return nil, err
@@ -401,6 +481,27 @@ func (w *webApp) setTemplate(in pathInput) (*done, error) {
 	return &done{}, s.campus.SetTemplate(path)
 }
 
+// setSongsDir changes the song directory of the campus; "" = the default.
+func (w *webApp) setSongsDir(in pathInput) (*done, error) {
+	w.cache = nil // the settings change what is loaded
+	s, err := w.existing(in.CampusID)
+	if err != nil {
+		return nil, err
+	}
+	if in.Path != "" {
+		if !filepath.IsAbs(in.Path) || winpath.IsDevice(in.Path) {
+			return nil, fmt.Errorf("%q ist kein vollständiger Pfad", in.Path)
+		}
+		if err := s.trust(winpath.Host(in.Path)); err != nil { // chosen by the user
+			return nil, err
+		}
+		if info, err := os.Stat(in.Path); err != nil || !info.IsDir() {
+			return nil, fmt.Errorf("%s ist kein Ordner", in.Path)
+		}
+	}
+	return &done{}, s.campus.SetSongsDir(in.Path)
+}
+
 type trustInput struct {
 	CampusID int    `json:"campusId"`
 	Host     string `json:"host"`
@@ -409,6 +510,7 @@ type trustInput struct {
 // trustHost confirms the computer with the template. It must be the one shown
 // to the user; the shared settings may have changed since.
 func (w *webApp) trustHost(in trustInput) (*done, error) {
+	w.cache = nil // the settings change what is loaded
 	s, err := w.existing(in.CampusID)
 	if err != nil {
 		return nil, err
@@ -421,6 +523,7 @@ func (w *webApp) trustHost(in trustInput) (*done, error) {
 
 // setOutput changes the personal output directory, "" = none.
 func (w *webApp) setOutput(in pathInput) (*done, error) {
+	w.cache = nil // the settings change what is loaded
 	a, err := w.open()
 	if err != nil {
 		return nil, err
@@ -440,6 +543,71 @@ func (w *webApp) setOutput(in pathInput) (*done, error) {
 	}
 	a.cfg.OutputDir = dir
 	return &done{}, nil
+}
+
+type sourcesInput struct {
+	CampusID       int      `json:"campusId"`
+	BirthdayGroup  string   `json:"birthdayGroup"`
+	PastorGroup    string   `json:"pastorGroup"`
+	WithoutConsent bool     `json:"withoutConsent"`
+	GroupCalendars []string `json:"groupCalendars"`
+	NewsTitle      string   `json:"newsTitle"`
+	BirthdayTitle  string   `json:"birthdayPostTitle"`
+}
+
+// setSources stores the groups and calendars for birthdays and activities.
+func (w *webApp) setSources(in sourcesInput) (*done, error) {
+	w.cache = nil // the settings change what is loaded
+	s, err := w.existing(in.CampusID)
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range []*string{&in.BirthdayGroup, &in.PastorGroup} {
+		if *name = strings.TrimSpace(*name); *name == "" {
+			continue
+		}
+		if _, err := s.client.FindGroupByName(*name); err != nil {
+			return nil, err
+		}
+	}
+	var calendars []string
+	for _, name := range in.GroupCalendars {
+		if name = strings.TrimSpace(name); name != "" {
+			calendars = append(calendars, name)
+		}
+	}
+	return &done{}, s.campus.SetSources(workspace.Sources{
+		BirthdayGroup: in.BirthdayGroup, PastorGroup: in.PastorGroup, WithoutConsent: in.WithoutConsent, GroupCalendars: calendars,
+		NewsTitle: in.NewsTitle, BirthdayPostTitle: in.BirthdayTitle,
+	})
+}
+
+type groupsOutput struct {
+	Groups []string `json:"groups"`
+}
+
+// groups lists the names of the groups of the campus for the selection of
+// the birthday and pastor groups, sorted and without duplicates.
+func (w *webApp) groups(in campusInput) (*groupsOutput, error) {
+	s, err := w.existing(in.CampusID)
+	if err != nil {
+		return nil, err
+	}
+	groups, err := s.client.ListGroups(ctapi.GroupListOptions{CampusID: in.CampusID})
+	if err != nil {
+		return nil, err
+	}
+	out := &groupsOutput{Groups: []string{}}
+	seen := map[string]bool{}
+	for _, g := range groups {
+		name := strings.TrimSpace(g.Name)
+		if key := strings.ToLower(name); name != "" && !seen[key] {
+			seen[key] = true
+			out.Groups = append(out.Groups, name)
+		}
+	}
+	slices.SortFunc(out.Groups, func(a, b string) int { return strings.Compare(textnorm.FoldAlnum(a), textnorm.FoldAlnum(b)) })
+	return out, nil
 }
 
 type portInput struct {
@@ -463,26 +631,63 @@ type jobInput struct {
 	EventID  int    `json:"eventId"`
 	// Day is the chosen name of the day in the church year.
 	Day string `json:"day"`
-	// Songs maps song names to files chosen on the page.
+	// Songs maps song names to files chosen on the page; noSongFile = none.
 	Songs map[string]string `json:"songs"`
+	// Lists maps entries of merged lists (ListItem.Key) to the choice on the
+	// page; missing ones keep their default.
+	Lists map[string]bool `json:"lists"`
+	// Reload loads everything again instead of using what was loaded for
+	// this service in the last minutes.
+	Reload bool `json:"reload"`
+	// Sermon is the choice for the sermon slides; nil = the stored one.
+	Sermon *sermonInput `json:"sermon"`
 }
 
 type stepOutput struct {
 	Source string `json:"source"`
+	Agenda string `json:"agenda"` // exact texts of the running plan
 	Text   string `json:"text"`
 }
 
 type songOutput struct {
 	Name string `json:"name"`
-	Path string `json:"path"`
+	Path string `json:"path"` // "" = without song slides
+	// Choices are the files of the song directory that may fit.
+	Choices []string `json:"choices"`
+	// Pending: there is no exact match, the user has to choose.
+	Pending bool `json:"pending"`
+}
+
+// noSongFile is the answer "without song slides".
+const noSongFile = "-"
+
+// listOutput is a merged list (birthdays, activities, preview).
+type listOutput struct {
+	Source  string       `json:"source"`
+	Content string       `json:"content"`
+	Sources []string     `json:"sources"`
+	Notes   []string     `json:"notes"`
+	Same    bool         `json:"same"` // all sources agree
+	Items   []itemOutput `json:"items"`
+}
+
+type itemOutput struct {
+	Key      string   `json:"key"`
+	Text     string   `json:"text"`
+	Sources  []string `json:"sources"`
+	Variants []string `json:"variants"`
+	Differs  bool     `json:"differs"`
+	Checked  bool     `json:"checked"`
 }
 
 type jobOutput struct {
-	Steps    []stepOutput `json:"steps"`
-	Warnings []string     `json:"warnings"`
-	Days     []string     `json:"days"`
-	Day      string       `json:"day"`
-	Songs    []songOutput `json:"songs"`
+	Steps    []stepOutput  `json:"steps"`
+	Warnings []string      `json:"warnings"`
+	Days     []string      `json:"days"`
+	Day      string        `json:"day"`
+	Songs    []songOutput  `json:"songs"`
+	Lists    []listOutput  `json:"lists"`
+	Sermon   *sermonOutput `json:"sermon"` // nil = no rule "Predigt" applies
 	// Only after create:
 	Slides int    `json:"slides"`
 	Path   string `json:"path"`
@@ -490,12 +695,12 @@ type jobOutput struct {
 }
 
 // plan plans the presentation with the answers given on the page.
-func (w *webApp) plan(in jobInput) (*session, *job, *jobOutput, error) {
+func (w *webApp) plan(in jobInput, ruleSet *rules.Set, cache *planCache, progress func(string)) (*session, *job, *jobOutput, error) {
 	s, err := w.existing(in.CampusID)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	services, err := s.servicesFrom(in.From)
+	services, err := cachedLoad(cache, "services:"+in.From, func() ([]ctapi.Event, error) { return s.servicesFrom(in.From) })
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -514,7 +719,12 @@ func (w *webApp) plan(in jobInput) (*session, *job, *jobOutput, error) {
 	}
 
 	out := &jobOutput{}
+	var sermon *workspace.SermonChoice
+	if in.Sermon != nil {
+		sermon = &workspace.SermonChoice{Modes: in.Sermon.Modes, German: in.Sermon.German, English: in.Sermon.English}
+	}
 	j, err := s.plan(services[index], next, answers{
+		rules: ruleSet, cache: cache, progress: progress, sermon: sermon,
 		day: func(titles []string) (int, error) {
 			out.Days, out.Day = titles, titles[0]
 			for i, title := range titles {
@@ -525,35 +735,80 @@ func (w *webApp) plan(in jobInput) (*session, *job, *jobOutput, error) {
 			}
 			return 0, nil
 		},
-		songFile: func(song agenda.Song, found string) (string, error) {
-			path := found
-			if chosen := in.Songs[song.Name]; chosen != "" {
+		songFile: func(song agenda.Song, found workspace.SongMatches) (string, error) {
+			entry := songOutput{Name: song.Name, Choices: []string{}}
+			if found.Exact != "" {
+				entry.Path = absolute(found.Exact)
+				entry.Choices = append(entry.Choices, entry.Path)
+			}
+			for _, file := range found.Similar {
+				entry.Choices = append(entry.Choices, absolute(file))
+			}
+			switch chosen := in.Songs[song.Name]; {
+			case chosen == noSongFile:
+				entry.Path = ""
+			case chosen != "":
 				if !filepath.IsAbs(chosen) || winpath.IsDevice(chosen) {
 					return "", fmt.Errorf("%q ist kein vollständiger Pfad", chosen)
 				}
-				if _, err := deck.LoadSongFile(chosen); err != nil {
+				// Checked once: a later click must not read the file again.
+				if _, err := cachedLoad(cache, "song:"+chosen, func() (bool, error) {
+					_, err := deck.LoadSongFile(chosen)
+					return true, err
+				}); err != nil {
 					return "", err
 				}
-				path = chosen
+				entry.Path = chosen
+			case found.Exact == "" && len(found.Similar) > 0:
+				entry.Pending = true
 			}
-			out.Songs = append(out.Songs, songOutput{song.Name, path})
-			return path, nil
+			out.Songs = append(out.Songs, entry)
+			return entry.Path, nil
+		},
+		lists: func(list *deck.List) {
+			shown := listOutput{
+				Source: textnorm.Printable(list.Source), Content: string(list.Content), Same: list.Same(),
+				Sources: printable(list.Sources), Notes: printable(list.Notes), Items: []itemOutput{},
+			}
+			for i := range list.Items {
+				item := &list.Items[i]
+				if checked, ok := in.Lists[item.Key]; ok {
+					item.Checked = checked
+				}
+				shown.Items = append(shown.Items, itemOutput{
+					Key: item.Key, Text: textnorm.Printable(item.Text), Sources: printable(item.Sources),
+					Variants: printable(item.Variants), Differs: item.Differs, Checked: item.Checked,
+				})
+			}
+			out.Lists = append(out.Lists, shown)
 		},
 	})
+	if err == nil {
+		out.Sermon = s.sermonOutput(j)
+	}
 	return s, j, out, err
+}
+
+// printable makes texts from ChurchTools safe to show; never nil.
+func printable(texts []string) []string {
+	out := make([]string, 0, len(texts))
+	for _, t := range texts {
+		out = append(out, textnorm.Printable(t))
+	}
+	return out
 }
 
 func (o *jobOutput) describe(j *job) {
 	for _, step := range j.steps {
-		o.Steps = append(o.Steps, stepOutput{textnorm.Printable(step.Source), textnorm.Printable(step.Summary())})
+		o.Steps = append(o.Steps, stepOutput{textnorm.Printable(step.Source), textnorm.Printable(step.Agenda), textnorm.Printable(step.Summary())})
 	}
 	for _, warning := range j.warnings {
 		o.Warnings = append(o.Warnings, textnorm.Printable(warning))
 	}
 }
 
-func (w *webApp) preview(in jobInput) (*jobOutput, error) {
-	_, j, out, err := w.plan(in)
+func (w *webApp) preview(in jobInput, progress func(string)) (*jobOutput, error) {
+	_, j, out, err := w.plan(in, nil, w.cacheFor(in.EventID, in.Reload), progress)
 	if err != nil {
 		return nil, err
 	}
@@ -561,12 +816,19 @@ func (w *webApp) preview(in jobInput) (*jobOutput, error) {
 	return out, nil
 }
 
-func (w *webApp) create(in jobInput) (*jobOutput, error) {
-	s, j, out, err := w.plan(in)
+// create builds what the preview showed: what was loaded for it is used
+// again (see jobInput.Reload).
+func (w *webApp) create(in jobInput, progress func(string)) (*jobOutput, error) {
+	s, j, out, err := w.plan(in, nil, w.cacheFor(in.EventID, in.Reload), progress)
 	if err != nil {
 		return nil, err
 	}
-	saved, err := s.save(j)
+	for _, song := range out.Songs {
+		if song.Pending {
+			return nil, fmt.Errorf("bitte zuerst wählen, welche Liedfolien für „%s“ verwendet werden", textnorm.Printable(song.Name))
+		}
+	}
+	saved, err := s.save(j, progress)
 	if err != nil {
 		return nil, err
 	}
@@ -602,7 +864,7 @@ type browseInput struct {
 }
 
 func browse(in browseInput) (webui.Listing, error) {
-	extensions := map[string][]string{"template": {".potx", ".pptx"}, "song": {".pptx"}}[in.Kind]
+	extensions := map[string][]string{"template": {".potx", ".potm", ".pptx"}, "song": {".pptx"}}[in.Kind]
 	return webui.Browse(in.Path, extensions, []string{absolute(workDir)})
 }
 

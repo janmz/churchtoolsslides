@@ -35,8 +35,31 @@ const (
 	Reading     Content = "Lesung"
 	Sermon      Content = "Predigt"
 	NextService Content = "NächsterGoDi"
+	Birthdays   Content = "Geburtstage"
+	Activities  Content = "Aktivitäten"
 	Static      Content = "Statisch"
+	// Pull adds a slide without text in front of the position, when there
+	// was no slide with this template yet ("Vorziehen-Hören").
+	Pull Content = "Vorziehen"
+	// SpecialSong is a song without number ("Lied: - instrumental -"): the
+	// name field shows the text between " - " and/or the note.
+	SpecialSong Content = "Sonderlied"
+	// Title writes the title of the item into the first text box.
+	Title Content = "Titel übernehmen"
+	// NoSlide makes no slide, e.g. to keep an item from a catch-all rule.
+	NoSlide Content = "Keine Folie"
+	// CollectionSong: number and verses in the first, name in the second box.
+	CollectionSong Content = "Kollektelied"
+	// CopyLast copies the slide of this template from the stored
+	// presentation of the nearest other service.
+	CopyLast Content = "Letzte kopieren"
+	// Preview lists the coming events of the post "Gemeinde-News".
+	Preview Content = "Vorschau"
 )
+
+// CollectionPosition is the position of songs during the collection; it
+// comes before all other positions (see agenda.Item.IsCollectionSong).
+const CollectionPosition = "Kollektelied"
 
 // contentInfo holds the properties of a content.
 var contentInfo = map[Content]struct {
@@ -49,7 +72,17 @@ var contentInfo = map[Content]struct {
 	Reading:     {"Lesung", false},
 	Sermon:      {"Predigt", false},
 	NextService: {"Nächster Gottesdienst (Freitext)", true},
+	Birthdays:   {"Liedfolie Text", false},
+	Activities:  {"Gemeindeveranstaltungen", false},
 	Static:      {"", false},
+	Pull:        {"", false},
+	SpecialSong: {"Lied Gesangbuch", false},
+	Title:       {"Informationen", false},
+	NoSlide:     {"", false},
+	// The template has a layout for it.
+	CollectionSong: {"Lied Gesangbuch Kollekte", false},
+	CopyLast:       {"", false},
+	Preview:        {"Vorschau", false},
 }
 
 // Fills reports whether the content fills a text box of a slide that it can
@@ -81,7 +114,18 @@ type Set struct {
 	groups        []*group
 }
 
-const staticPrefix = "statisch-"
+// prefixes name the template inside the content: "Statisch-Hören".
+var prefixes = map[string]Content{"statisch-": Static, "vorziehen-": Pull}
+
+// templatePrefix returns the content with a template in its name.
+func templatePrefix(name string) (Content, string, bool) {
+	for prefix, content := range prefixes {
+		if len(name) >= len(prefix) && strings.EqualFold(name[:len(prefix)], prefix) {
+			return content, strings.TrimSpace(name[len(prefix):]), true
+		}
+	}
+	return "", "", false
+}
 
 // Parse reads a rule file. All faulty lines are reported together.
 func Parse(data []byte) (*Set, error) {
@@ -187,15 +231,15 @@ func splitFields(line string) (fields []string, comment string, err error) {
 
 func parseContents(list, template string, line int) ([]Action, error) {
 	var actions []Action
+	none := false // "Keine Folie" was given
 	for _, name := range strings.Split(list, ",") {
 		name = strings.TrimSpace(name)
 		if name == "" {
 			continue
 		}
 		action := Action{Template: template, Line: line}
-		if len(name) >= len(staticPrefix) && strings.EqualFold(name[:len(staticPrefix)], staticPrefix) {
-			action.Content = Static
-			action.Template = strings.TrimSpace(name[len(staticPrefix):])
+		if content, template, ok := templatePrefix(name); ok {
+			action.Content, action.Template = content, template
 		} else {
 			for content := range contentInfo {
 				if textnorm.FoldAlnum(name) == textnorm.FoldAlnum(string(content)) {
@@ -203,8 +247,16 @@ func parseContents(list, template string, line int) ([]Action, error) {
 				}
 			}
 			if action.Content == "" {
-				return nil, fmt.Errorf("unbekannter Inhalt %q (möglich: %s, %s, %s, %s, %s, %s, Statisch-<Folientemplate>)",
-					name, Verse, SongList, Song, Reading, Sermon, NextService)
+				return nil, fmt.Errorf("unbekannter Inhalt %q (möglich: %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, Statisch-<Folientemplate>, Vorziehen-<Folientemplate>)",
+					name, Verse, SongList, Song, SpecialSong, CollectionSong, Reading, Sermon, Title, NextService, Birthdays, Activities, Preview, CopyLast, NoSlide)
+			}
+			if action.Content == NoSlide {
+				if strings.TrimSpace(action.Template) != "" {
+					return nil, fmt.Errorf("bei %q bleibt das Folientemplate leer (\"\")", NoSlide)
+				}
+				none = true
+				actions = append(actions, action)
+				continue
 			}
 			if action.Template == "" {
 				action.Template = contentInfo[action.Content].template
@@ -217,6 +269,9 @@ func parseContents(list, template string, line int) ([]Action, error) {
 	}
 	if len(actions) == 0 {
 		return nil, errors.New("die Inhaltsbeschreibung fehlt")
+	}
+	if none && len(actions) > 1 {
+		return nil, fmt.Errorf("%q steht allein, ohne weitere Inhalte", NoSlide)
 	}
 	return actions, nil
 }
@@ -237,14 +292,27 @@ func (s *Set) Actions() []Action {
 }
 
 // For returns the actions of an item. The first position in the file that
-// fits wins; all its rules apply.
+// fits wins; all its rules apply. "Kollektelied" wins for collection songs.
 func (s *Set) For(item agenda.Item) []Action {
+	if item.IsCollectionSong() {
+		for _, g := range s.groups {
+			if isCollection(g.position) {
+				return g.actions
+			}
+		}
+	}
 	for _, g := range s.groups {
 		if matches(g.position, item) {
 			return g.actions
 		}
 	}
 	return nil
+}
+
+// isCollection reports whether a position is CollectionPosition; compared
+// like the positions of groups.
+func isCollection(position string) bool {
+	return strings.EqualFold(strings.TrimSpace(position), CollectionPosition)
 }
 
 // matches compares a rule position with an item:
@@ -255,8 +323,14 @@ func matches(position string, item agenda.Item) bool {
 	if n, err := strconv.Atoi(position); err == nil {
 		return n > 0 && n == item.Number
 	}
+	if isCollection(position) {
+		return item.IsCollectionSong()
+	}
 	want := foldWords(position)
-	if len(want) == 1 && want[0] == "lied" && (item.Type == agenda.TypeSong || agenda.HasSongNumber(item.Title)) {
+	if item.IsHeader() && onlyWildcards(want) {
+		return false // a catch-all rule ("*") makes no slides for headers
+	}
+	if len(want) == 1 && want[0] == "lied" && item.IsSong() {
 		return true
 	}
 	have := foldWords(strings.ReplaceAll(item.Title, "*", " "))
@@ -273,6 +347,16 @@ func matches(position string, item agenda.Item) bool {
 		}
 	}
 	return false
+}
+
+// onlyWildcards reports whether the words fit every title ("*").
+func onlyWildcards(words []string) bool {
+	for _, w := range words {
+		if strings.Trim(w, "*") != "" {
+			return false
+		}
+	}
+	return true
 }
 
 // foldWords splits text into comparable words and keeps "*".
